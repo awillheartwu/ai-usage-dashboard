@@ -1,0 +1,14 @@
+{
+  "name": "ai-usage-dashboard",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local, read-only quota, cache and usage dashboard for Codex, DeepSeek, Antigravity and Gemini web.",
+  "scripts": {
+    "start": "node --no-warnings server.mjs",
+    "test": "node --no-warnings --test"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "host": "127.0.0.1",
+  "port": 8610,
+  "allowedHosts": [],
+  "antigravityAccounts": [],
+  "geminiWebAccounts": [],
+  "geminiWebCookieSource": "chrome",
+  "geminiWebChromeProfile": "Default",
+  "geminiWebRefreshMs": 1800000,
+  "activeAntigravityAccount": null,
+  "opencodexHome": "~/.opencodex",
+  "ccSwitchDb": "~/.cc-switch/cc-switch.db",
+  "antigravityManagerHome": "~/.antigravity_tools",
+  "agyBin": "~/.local/bin/agy",
+  "quotaRefreshMs": 300000,
+  "agyTimeoutMs": 25000,
+  "managerQuotaStaleMs": 5400000
+}

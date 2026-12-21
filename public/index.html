@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI 用量监控</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12' fill='%2322c55e'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="header">
+    <div>
+      <h1>AI 用量监控</h1>
+      <div class="sub">Codex · DeepSeek · 反重力 · Gemini 网页 · 本机只读</div>
+    </div>
+    <div class="ranges" id="ranges" role="group" aria-label="时间范围">
+      <button type="button" data-range="1h" class="active">1小时</button>
+      <button type="button" data-range="5h">5小时</button>
+      <button type="button" data-range="1d">1天</button>
+      <button type="button" data-range="7d">7天</button>
+      <button type="button" data-range="all">全部</button>
+    </div>
+  </header>
+
+  <div class="util">
+    <span class="src">
+      <span class="led pending" id="connLed"></span>
+      <span id="connText">连接中…</span>
+      <span id="connErr" class="err" hidden>无法连接本地服务</span>
+    </span>
+    <span class="spacer"></span>
+    <span class="updated" id="updated">-</span>
+    <select id="interval" title="自动刷新间隔" aria-label="自动刷新间隔">
+      <option value="5000">5 秒</option>
+      <option value="10000" selected>10 秒</option>
+      <option value="30000">30 秒</option>
+      <option value="60000">60 秒</option>
+    </select>
+    <button type="button" id="refreshBtn" title="立即刷新额度与统计数据">↻ 刷新</button>
+  </div>
+
+  <div class="layout">
+    <aside class="sidebar" aria-labelledby="quotaTitle">
+      <div class="sidebar-title">
+        <h2 id="quotaTitle">额度</h2>
+        <span class="hint desktop-hint">本机缓存与官方查询</span>
+        <span class="hint swipe-hint">左右滑动查看</span>
+      </div>
+      <div class="quota-grid" id="quotaGrid">
+        <article class="quota-card" data-quota="codex"><div class="quota-empty">正在读取 Codex 额度…</div></article>
+        <article class="quota-card" data-quota="deepseek"><div class="quota-empty">正在读取 DeepSeek 余额…</div></article>
+        <article class="quota-card" data-quota="antigravity"><div class="quota-empty">正在通过 agy 查询额度…</div></article>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="provider-bar" id="providerBar" role="group" aria-label="供应商筛选">
+        <button type="button" data-provider="all" class="active">全部</button>
+        <button type="button" data-provider="codex">Codex</button>
+        <button type="button" data-provider="deepseek">DeepSeek</button>
+        <button type="button" data-provider="antigravity">反重力</button>
+      </div>
+      <div class="provider-bar account-bar" id="accountBar" role="group" aria-label="反重力账号筛选" hidden></div>
+
+  <section class="stats" aria-label="用量总览">
+    <div class="stat">
+      <div class="label">请求次数</div>
+      <div class="value" id="sReq">-</div>
+      <div class="sub" id="sReqSub">当前时间范围</div>
+    </div>
+    <div class="stat">
+      <div class="label">总输入</div>
+      <div class="value blue" id="sInput">-</div>
+      <div class="sub" id="sInputSub">命中 / 未命中</div>
+    </div>
+    <div class="stat">
+      <div class="label">模型输出</div>
+      <div class="value purple" id="sOutput">-</div>
+      <div class="sub" id="sOutputSub">输出 Token</div>
+    </div>
+    <div class="stat">
+      <div class="label">缓存命中率</div>
+      <div class="value green" id="sRate">-</div>
+      <div class="sub" id="sRateSub">命中 / 总输入</div>
+    </div>
+    <div class="stat">
+      <div class="label">估算费用</div>
+      <div class="value" id="sCost">-</div>
+      <div class="sub" id="sCostSub">按模型价格估算</div>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="hitTitle">
+    <h2 id="hitTitle">命中 / 未命中 <span class="hint">按总输入 Token 统计</span></h2>
+    <div class="hit-bar" aria-hidden="true"><div class="hit" id="barHit" style="width:0%"></div><div class="miss" id="barMiss" style="width:0%"></div></div>
+    <div class="hit-legend">
+      <span><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:var(--green);margin-right:6px"></i>命中 <span class="v-green" id="lgHit">-</span></span>
+      <span><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:var(--orange);margin-right:6px"></i>未命中 <span class="v-orange" id="lgMiss">-</span></span>
+    </div>
+  </section>
+
+  <section class="card table-card" aria-labelledby="modelTitle">
+    <h2 id="modelTitle">按模型 <span class="hint" id="modelHint">-</span></h2>
+    <div class="table-wrap" id="modelTableWrap">
+      <table>
+        <thead>
+          <tr>
+            <th>供应商</th><th>模型</th><th>请求</th><th>输入</th><th>命中</th>
+            <th>未命中</th><th>输出</th><th>命中率</th><th>估算费用</th>
+          </tr>
+        </thead>
+        <tbody id="modelBody"></tbody>
+      </table>
+    </div>
+    <div class="empty" id="modelEmpty" hidden>
+      <div class="big">暂无请求数据</div>
+      当前时间范围和供应商筛选下没有用量记录
+    </div>
+  </section>
+
+  <section class="card table-card" aria-labelledby="reqTitle">
+    <h2 id="reqTitle">最近请求 <span class="hint" id="reqHint">-</span></h2>
+    <div class="table-wrap" id="reqTableWrap">
+      <table>
+        <thead>
+          <tr>
+            <th>时间</th><th>供应商</th><th>模型</th><th>输入</th><th>命中</th>
+            <th>未命中</th><th>输出</th><th>命中率</th><th>耗时</th><th>状态</th>
+          </tr>
+        </thead>
+        <tbody id="reqBody"></tbody>
+      </table>
+    </div>
+    <div class="empty" id="reqEmpty" hidden>
+      <div class="big">该筛选条件下没有请求</div>
+      切换时间范围或供应商后再看看
+    </div>
+    <div class="pager" id="reqPager" hidden>
+      <span class="pager-info" id="pagerInfo"></span>
+      <div class="pager-btns" id="pagerBtns"></div>
+      <select id="pageSize" title="每页条数" aria-label="每页条数">
+        <option value="20">20 条/页</option>
+        <option value="50" selected>50 条/页</option>
+        <option value="100">100 条/页</option>
+        <option value="200">200 条/页</option>
+      </select>
+    </div>
+  </section>
+    </main>
+  </div>
+
+  <footer class="foot">
+    <div class="sources" id="sourceStatus"></div>
+    <div class="foot-note">
+      <span>只读模式 · 不修改 OpenCodex、反重力或 CC Switch 配置</span>
+      <span>AI 用量监控 v2</span>
+    </div>
+  </footer>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+</div>
+<script src="/app.js" defer></script>
+</body>
+</html>
