@@ -29,7 +29,7 @@ struct MainView: View {
     NavigationSplitView {
       List(selection: $state.section) {
         Section {
-          ForEach([SectionID.home, .quota, .analysis, .requests, .speed]) { item in
+          ForEach([SectionID.home, .quota, .forecast, .analysis, .requests, .speed]) { item in
             Label(item.rawValue, systemImage: item.icon)
               .font(.system(size: scaled(13, factor: uiScale), weight: .medium))
               .foregroundStyle(AppTheme.textPrimary)
@@ -85,6 +85,12 @@ struct MainView: View {
         case .quota:
           ScrollView {
             QuotaOverviewGrid()
+              .padding(20)
+          }
+          .background(AppTheme.windowBackground)
+        case .forecast:
+          ScrollView {
+            QuotaForecastWorkspace()
               .padding(20)
           }
           .background(AppTheme.windowBackground)

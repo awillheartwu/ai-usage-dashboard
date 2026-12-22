@@ -971,6 +971,7 @@ enum LiveQuotaCodexParser {
   struct Account: Decodable {
     let type: String
     let planType: String?
+    let email: String?
   }
 
   struct RateLimits: Decodable {
@@ -1063,11 +1064,19 @@ enum LiveQuotaCodexParser {
       }
     }
 
+    let hashedAccount: String? = {
+      guard let raw = accountRead.account?.email?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !raw.isEmpty
+      else { return nil }
+      return "codex:" + String(LocalConfig.digest(raw.lowercased()).prefix(16))
+    }()
+
     return Quota(
       "codex",
       "Codex",
       codexDetail(account: accountRead.account, fallbackPlan: accountPlan),
-      buckets
+      buckets,
+      accountId: hashedAccount
     )
   }
 

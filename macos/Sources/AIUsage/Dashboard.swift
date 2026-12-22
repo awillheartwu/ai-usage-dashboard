@@ -146,6 +146,7 @@ struct Preferences: Codable {
 enum SectionID: String, CaseIterable, Identifiable {
   case home = "总览"
   case quota = "额度"
+  case forecast = "额度预测"
   case analysis = "用量分析"
   case requests = "请求记录"
   case speed = "性能"
@@ -156,6 +157,7 @@ enum SectionID: String, CaseIterable, Identifiable {
     switch self {
     case .home: "square.grid.2x2"
     case .quota: "gauge.with.dots.needle.67percent"
+    case .forecast: "chart.line.downtrend.xyaxis"
     case .analysis: "chart.bar.xaxis"
     case .requests: "list.bullet.rectangle"
     case .speed: "speedometer"
@@ -284,6 +286,10 @@ enum SectionID: String, CaseIterable, Identifiable {
   var availableHosts: [String] = []
   var remoteStatuses = [String: RemoteSyncStatus]()
   var remoteSyncing = Set<String>()
+  var quotaForecasts = [String: [QuotaBucketForecast]]()
+  var activityProfiles = [String: UsageActivityProfile]()
+  @ObservationIgnored private var forecastHistoryCache = [String: [QuotaHistorySample]]()
+  @ObservationIgnored private var forecastRevision: UInt64 = 0
   @ObservationIgnored private var remoteAttempts = [String: Date]()
   private let dataDirectory: URL
   var sortKey: RequestSortKey = .time
@@ -848,7 +854,68 @@ enum SectionID: String, CaseIterable, Identifiable {
   }
   func save() async {
     do { try await store?.persist(visible) } catch { scanError = "额度快照保存失败" }
+    if isMainWindowOpen { await refreshForecasts() }
     publish()
+  }
+
+  func refreshForecasts() async {
+    guard isMainWindowOpen else { return }
+    let gen = cacheGeneration
+    forecastRevision &+= 1
+    let rev = forecastRevision
+    guard let store else {
+      recomputeForecastsFromCache()
+      return
+    }
+    let clock = Date()
+    let history = (try? await store.forecastHistory()) ?? [:]
+    let profiles = (try? await store.usageActivityProfiles(days: 30, now: clock)) ?? [:]
+    guard isMainWindowOpen, gen == cacheGeneration, rev == forecastRevision else { return }
+    forecastHistoryCache = history
+    activityProfiles = profiles
+    var next = buildForecastsFromCache(now: clock)
+
+    // Exact single-pool Codex token-per-percent calibration (never mixes multi-pool or multi-account providers).
+    if let codexQ = visible.first(where: { $0.id == "codex" }),
+      let list = next["codex"],
+      !codexQ.buckets.contains(where: { $0.name.contains(" · ") })
+    {
+      var updated = list
+      for i in updated.indices where updated[i].segmentDrop >= 3.0 {
+        guard let segStart = updated[i].segmentStart, codexQ.time > segStart else { continue }
+        if let tokens = try? await store.weightedTokens(
+          provider: "Codex", from: segStart, to: codexQ.time),
+          tokens > 0
+        {
+          updated[i].weightedTokensPerPercent = tokens / updated[i].segmentDrop
+        }
+      }
+      guard isMainWindowOpen, gen == cacheGeneration, rev == forecastRevision else { return }
+      next["codex"] = updated
+    }
+    quotaForecasts = next
+  }
+
+  private func buildForecastsFromCache(now clock: Date = Date()) -> [String: [QuotaBucketForecast]] {
+    var next = [String: [QuotaBucketForecast]]()
+    for q in visible where !q.buckets.isEmpty && q.id != "deepseek" {
+      let prov = QuotaForecastEngine.canonicalProvider(for: q)
+      let ownProfile = activityProfiles[prov]
+      let profile = (ownProfile?.activeDays ?? 0) >= 3 ? ownProfile : activityProfiles["_all"]
+      let sourceLabel = (ownProfile?.activeDays ?? 0) >= 3 ? prov : "全局"
+      next[q.id] = q.buckets.map { b in
+        let key = QuotaForecastEngine.seriesKey(quota: q, bucketName: b.name)
+        let samples = forecastHistoryCache[key] ?? []
+        return QuotaForecastEngine.analyze(
+          quota: q, bucket: b, history: samples, profile: profile,
+          profileSourceLabel: sourceLabel, now: clock)
+      }
+    }
+    return next
+  }
+
+  func recomputeForecastsFromCache(now clock: Date = Date()) {
+    quotaForecasts = buildForecastsFromCache(now: clock)
   }
   func publish() {
     guard persistsPreferences else { return }
@@ -978,6 +1045,9 @@ enum SectionID: String, CaseIterable, Identifiable {
       let changed = next != quotas
       if changed { quotas = next }
       ensureSelection()
+      if changed && isMainWindowOpen {
+        await refreshForecasts()
+      }
       if changed || supplemented || result.changes > 0 || previous == nil
         || !Calendar.current.isDateInToday(previous!)
       {
@@ -1136,6 +1206,7 @@ enum SectionID: String, CaseIterable, Identifiable {
         requestsPage = reqPage
         if page != reqPage.page { page = reqPage.page }
       }
+      await refreshForecasts()
       _ = malloc_zone_pressure_relief(nil, 0)
     } catch { scanError = "查询失败，保留上次数据" }
   }
@@ -1183,6 +1254,7 @@ enum SectionID: String, CaseIterable, Identifiable {
       revision += 1
       filterRevision &+= 1
       pageRevision &+= 1
+      forecastRevision &+= 1
       filterTask?.cancel()
       filterTask = nil
       pageTask?.cancel()
@@ -1198,6 +1270,9 @@ enum SectionID: String, CaseIterable, Identifiable {
       performanceRows = []
       availableAccounts = []
       availableModels = []
+      quotaForecasts = [:]
+      activityProfiles = [:]
+      forecastHistoryCache = [:]
       requestsPage = RequestsPage(pageSize: prefs.pageSize)
       if let store { Task { await store.releaseMemory() } }
     }
@@ -1488,6 +1563,10 @@ enum SectionID: String, CaseIterable, Identifiable {
   func clearLocalCache() async {
     resetT3()
     cacheGeneration &+= 1
+    forecastRevision &+= 1
+    quotaForecasts = [:]
+    activityProfiles = [:]
+    forecastHistoryCache = [:]
     poolTask?.cancel()
     poolTask = nil
     await ChromeKeyCache.shared.clear()

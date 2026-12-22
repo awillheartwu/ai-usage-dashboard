@@ -834,12 +834,95 @@ public actor Store {
   }
   public func clearQuotaCache() throws {
     try db.transaction {
-      try db.query("DELETE FROM records WHERE key IN ('quotas', 'quota_history')")
+      try db.query(
+        "DELETE FROM records WHERE key IN ('quotas', 'quota_history', 'quota_forecast_history')")
     }
     try checkpointAndShrink()
   }
   func samples() throws -> [String: [QuotaHistorySample]] {
     try db.get("quota_history") ?? [:]
+  }
+  private struct ProfileCacheKey: Equatable {
+    let days: Int
+    let dayStart: Date
+    let changes: Int64
+    let version: Int64
+  }
+  private var cachedActivityProfiles: (key: ProfileCacheKey, value: [String: UsageActivityProfile])?
+
+  public func forecastHistory() throws -> [String: [QuotaHistorySample]] {
+    try db.get("quota_forecast_history") ?? [:]
+  }
+
+  /// Streaming SQLite aggregation cached by database version & calendar day (zero intermediate arrays).
+  public func usageActivityProfiles(
+    days: Int = 30, now: Date = Date(), calendar: Calendar = .current
+  ) throws -> [String: UsageActivityProfile] {
+    var version: Int64 = 0
+    try db.query("PRAGMA data_version") { version = sqlite3_column_int64($0, 0) }
+    let dayStart = calendar.startOfDay(for: now)
+    let key = ProfileCacheKey(
+      days: max(1, days), dayStart: dayStart,
+      changes: sqlite3_total_changes64(db.handle), version: version)
+    if let cached = cachedActivityProfiles, cached.key == key {
+      return cached.value
+    }
+
+    let cutoff = now.addingTimeInterval(-Double(max(1, days)) * 86400).timeIntervalSince1970
+    let hi = now.timeIntervalSince1970
+    var perProvider = [String: UsageActivityProfile.Accumulator]()
+    var allAcc = UsageActivityProfile.Accumulator(provider: "_all")
+    try db.query(
+      """
+      SELECT e.provider, e.time, e.input, e.cached, e.output
+      FROM events e
+      WHERE e.time >= ? AND e.time <= ?
+        AND NOT EXISTS(SELECT 1 FROM links WHERE imported = e.id)
+      """,
+      [cutoff, hi]
+    ) { row in
+      let provider = Self.colText(row, 0) ?? ""
+      let time = Date(timeIntervalSince1970: sqlite3_column_double(row, 1))
+      let input = Int(sqlite3_column_int64(row, 2))
+      let cached = Self.colInt(row, 3)
+      let output = Int(sqlite3_column_int64(row, 4))
+      let w = UsageActivityProfile.weightedTokens(input: input, cached: cached, output: output)
+      if !provider.isEmpty {
+        if perProvider[provider] == nil {
+          perProvider[provider] = UsageActivityProfile.Accumulator(provider: provider)
+        }
+        perProvider[provider]?.add(time: time, weightedTokens: w, calendar: calendar)
+      }
+      allAcc.add(time: time, weightedTokens: w, calendar: calendar)
+    }
+    var result = [String: UsageActivityProfile]()
+    for (prov, acc) in perProvider {
+      result[prov] = acc.finalize()
+    }
+    result["_all"] = allAcc.finalize()
+    cachedActivityProfiles = (key, result)
+    return result
+  }
+
+  /// Exact time-window weighted token total for a single provider (used for single-pool calibration only).
+  public func weightedTokens(provider: String, from: Date, to: Date) throws -> Double {
+    guard to > from, !provider.isEmpty else { return 0 }
+    var total = 0.0
+    try db.query(
+      """
+      SELECT e.input, e.cached, e.output
+      FROM events e
+      WHERE e.provider = ? AND e.time >= ? AND e.time <= ?
+        AND NOT EXISTS(SELECT 1 FROM links WHERE imported = e.id)
+      """,
+      [provider, from.timeIntervalSince1970, to.timeIntervalSince1970]
+    ) { row in
+      let input = Int(sqlite3_column_int64(row, 0))
+      let cached = Self.colInt(row, 1)
+      let output = Int(sqlite3_column_int64(row, 2))
+      total += UsageActivityProfile.weightedTokens(input: input, cached: cached, output: output)
+    }
+    return total
   }
   public func observe(_ quota: Quota, now: Date = Date()) throws -> Quota {
     try observeBatch([quota], now: now)[0]
@@ -849,8 +932,14 @@ public actor Store {
     guard !quotas.isEmpty else { return [] }
     let previous = try samples()
     var history = previous
+    let previousForecast = try forecastHistory()
+    var longHistory = previousForecast
     let cutoff = now.addingTimeInterval(-21600)
     history = history.mapValues { $0.filter { $0.time >= cutoff && $0.time <= now } }
+      .filter { !$0.value.isEmpty }
+    let longCutoff = now.addingTimeInterval(-QuotaHistoryCompactor.retentionSeconds)
+    longHistory = longHistory
+      .mapValues { QuotaHistoryCompactor.compact($0, now: now) }
       .filter { !$0.value.isEmpty }
     let results = quotas.map { quota in
       var result = quota
@@ -865,6 +954,14 @@ public actor Store {
           series = Array(series.suffix(24))
           history[key] = series
         }
+        let forecastKey = QuotaForecastEngine.seriesKey(quota: quota, bucketName: b.name)
+        var longSeries = longHistory[forecastKey] ?? []
+        if quota.time >= longCutoff && quota.time <= now
+          && quota.time > (longSeries.last?.time ?? .distantPast)
+        {
+          longSeries.append(.init(time: quota.time, remaining: b.remaining))
+          longHistory[forecastKey] = QuotaHistoryCompactor.compact(longSeries, now: now)
+        }
         let estimate = BurnRateCalculator.estimate(
           samples: series.filter { $0.time <= quota.time },
           currentRemaining: b.remaining, now: quota.time)
@@ -873,7 +970,12 @@ public actor Store {
       }
       return result
     }
-    if history != previous { try db.put("quota_history", history) }
+    if longHistory != previousForecast || history != previous {
+      try db.transaction {
+        if longHistory != previousForecast { try db.put("quota_forecast_history", longHistory) }
+        if history != previous { try db.put("quota_history", history) }
+      }
+    }
     return results
   }
   func cursorKeys() throws -> Set<String> {

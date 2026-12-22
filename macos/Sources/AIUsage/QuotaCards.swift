@@ -1,3 +1,4 @@
+import Charts
 import SwiftUI
 
 #if !MONOLITHIC
@@ -932,14 +933,24 @@ struct QuotaOverviewGrid: View {
             .foregroundStyle(AppTheme.textSecondary)
         }
         Spacer()
-        Button {
-          d.refresh(manual: true)
-        } label: {
-          Label(d.active.isEmpty ? "立即刷新全部" : "正在刷新…", systemImage: "arrow.clockwise")
-            .font(.system(size: scaled(12.5, factor: uiScale), weight: .medium))
+        HStack(spacing: 8) {
+          Button {
+            d.section = .forecast
+          } label: {
+            Label("额度预测", systemImage: "chart.line.downtrend.xyaxis")
+              .font(.system(size: scaled(12.5, factor: uiScale), weight: .medium))
+          }
+          .buttonStyle(.bordered)
+
+          Button {
+            d.refresh(manual: true)
+          } label: {
+            Label(d.active.isEmpty ? "立即刷新全部" : "正在刷新…", systemImage: "arrow.clockwise")
+              .font(.system(size: scaled(12.5, factor: uiScale), weight: .medium))
+          }
+          .buttonStyle(.bordered)
+          .disabled(!d.active.isEmpty)
         }
-        .buttonStyle(.bordered)
-        .disabled(!d.active.isEmpty)
       }
 
       if !hasAnyEnabled {
@@ -976,5 +987,552 @@ struct QuotaOverviewGrid: View {
         }
       }
     }
+  }
+}
+
+// MARK: - Dedicated Quota Forecast Tab Workspace (MainView .forecast section)
+
+struct QuotaForecastWorkspace: View {
+  @Environment(Dashboard.self) var d
+  @Environment(\.uiScaleFactor) private var uiScale
+  @State private var selectedQuotaID = ""
+  @State private var selectedBucketName = ""
+
+  private var forecastQuotas: [Quota] {
+    d.visible.filter { !$0.buckets.isEmpty && $0.id != "deepseek" }
+  }
+
+  private var activeQuota: Quota? {
+    if let hit = forecastQuotas.first(where: { $0.id == selectedQuotaID }) {
+      return hit
+    }
+    return forecastQuotas.first
+  }
+
+  private var activeForecasts: [QuotaBucketForecast] {
+    guard let q = activeQuota else { return [] }
+    if let cached = d.quotaForecasts[q.id],
+      cached.count == q.buckets.count,
+      cached.first?.observedAt == q.time,
+      cached.first?.accountId == q.accountId,
+      zip(cached, q.buckets).allSatisfy({
+        $0.bucketName == $1.name && abs($0.currentRemaining - $1.remaining) < 0.01
+      })
+    {
+      return cached
+    }
+    let prov = QuotaForecastEngine.canonicalProvider(for: q)
+    let own = d.activityProfiles[prov]
+    let profile = (own?.activeDays ?? 0) >= 3 ? own : d.activityProfiles["_all"]
+    let sourceLabel = (own?.activeDays ?? 0) >= 3 ? prov : "全局"
+    return q.buckets.map { b in
+      QuotaForecastEngine.analyze(
+        quota: q, bucket: b, history: [], profile: profile,
+        profileSourceLabel: sourceLabel, now: d.now)
+    }
+  }
+
+  private var activeChartForecast: QuotaBucketForecast? {
+    if let hit = activeForecasts.first(where: { $0.bucketName == selectedBucketName }) {
+      return hit
+    }
+    return activeForecasts.first(where: { $0.windowKind == .weekly7d }) ?? activeForecasts.first
+  }
+
+  private func quotaTabLabel(_ q: Quota, index: Int) -> String {
+    if q.id == "codex" { return "Codex" }
+    if q.id == "agy" || q.id.hasPrefix("agy-") || q.id.hasPrefix("manager-") {
+      return "反重力 · \(agyAccountDisplayName(q, index: index))"
+    }
+    if q.id.hasPrefix("web-") || q.id.hasPrefix("cache-") {
+      return "Gemini · \(geminiAccountName(q, index: index))"
+    }
+    return q.title
+  }
+
+  private func forecastBucketTitle(_ rawName: String) -> String {
+    let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lower = trimmed.lowercased()
+    if lower == "5h" || lower == "5 小时" || lower == "5小时" { return "5h 窗口" }
+    if lower == "7d" || lower == "每周" || lower == "weekly" || lower == "7天" { return "周额度 7d" }
+    return trimmed
+  }
+
+  private func statusTone(_ status: ForecastStatus) -> BadgeTone {
+    switch status {
+    case .comfortable: .green
+    case .steadyNoReset: .blue
+    case .tight, .stalePendingRefresh: .amber
+    case .willExhaustBeforeReset, .exhausted: .red
+    case .insufficientData: .neutral
+    }
+  }
+
+  private func formatForecastTime(_ date: Date, kind: QuotaWindowKind) -> String {
+    let cal = Calendar.current
+    let hm = date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+    if cal.isDateInToday(date) {
+      return "今天 " + hm
+    }
+    if cal.isDateInTomorrow(date) {
+      return "明天 " + hm
+    }
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "zh_CN")
+    f.dateFormat = "M/d EEE HH:mm"
+    return f.string(from: date)
+  }
+
+  private func compactSpan(_ seconds: TimeInterval) -> String {
+    let totalMin = max(1, Int((seconds / 60.0).rounded()))
+    if totalMin < 60 { return "\(totalMin) 分钟" }
+    let hours = totalMin / 60
+    let mins = totalMin % 60
+    if hours < 24 {
+      return mins > 0 ? "\(hours)h \(mins)m" : "\(hours) 小时"
+    }
+    let days = hours / 24
+    let remH = hours % 24
+    return remH > 0 ? "\(days) 天 \(remH) 小时" : "\(days) 天"
+  }
+
+  private func primaryHeadline(for f: QuotaBucketForecast) -> (title: String, detail: String, color: Color) {
+    switch f.status {
+    case .exhausted:
+      let resetNote = f.reset.map { "距重置还有 \(countdown($0, now: d.now))" } ?? "等待官方重置"
+      return ("已耗尽", resetNote, AppTheme.redText)
+    case .willExhaustBeforeReset:
+      if let dep = f.predictedDepletion {
+        let lead = f.reset.map { "早于重置 \(compactSpan(max(0, $0.timeIntervalSince(dep))))" } ?? "将提前触顶"
+        return ("预计 \(formatForecastTime(dep, kind: f.windowKind)) 用完", lead, AppTheme.redText)
+      }
+      return ("预计重置前耗尽", "消耗速度高于安全配速", AppTheme.redText)
+    case .tight:
+      if let rem = f.projectedRemainingAtReset {
+        return ("预计勉强撑到重置", "重置时预计仅余 \(Int(rem.rounded()))%", AppTheme.amberText)
+      }
+      if let dep = f.predictedDepletion {
+        return ("预计 \(formatForecastTime(dep, kind: f.windowKind)) 用完", "官方未返回重置时间 · 余量偏紧", AppTheme.amberText)
+      }
+      return ("余量偏紧", "建议适当控制单次大上下文", AppTheme.amberText)
+    case .comfortable:
+      if let rem = f.projectedRemainingAtReset {
+        return ("预计可撑到重置", "重置时预计仍余 \(Int(rem.rounded()))%", AppTheme.greenText)
+      }
+      return ("消耗节奏宽裕", "当前剩余充足", AppTheme.greenText)
+    case .steadyNoReset:
+      if let dep = f.predictedDepletion {
+        return ("预计 \(formatForecastTime(dep, kind: f.windowKind)) 用完", "官方未返回重置时间 · 仅按当前速率推演", AppTheme.blueText)
+      }
+      return ("按当前速率运行", "官方未返回重置时间", AppTheme.blueText)
+    case .stalePendingRefresh:
+      return ("重置周期已过", "请点击右上角立即刷新获取新周期额度", AppTheme.amberText)
+    case .insufficientData:
+      if f.windowKind == .other {
+        return ("仅展示历史趋势", "非 5h/7d 标准窗口暂不输出预测", AppTheme.textSecondary)
+      }
+      if f.windowKind == .weekly7d, let safe = f.safeBudgetPerDay {
+        return ("当前几乎未消耗", String(format: "每日安全预算 %.1f%%/天", safe), AppTheme.textSecondary)
+      }
+      return ("等待更多消耗样本", "继续正常使用后自动生成预测曲线", AppTheme.textSecondary)
+    }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      HStack(alignment: .center, spacing: 10) {
+        VStack(alignment: .leading, spacing: 3) {
+          Text("额度消耗分析与用完预测")
+            .font(.system(size: scaled(17, factor: uiScale), weight: .bold))
+            .foregroundStyle(AppTheme.textPrimary)
+          Text("5h 窗口采用指数加权活跃速率，7d 周额度结合近 30 天个人作息权重与安全配速推演")
+            .font(.system(size: scaled(13, factor: uiScale)))
+            .foregroundStyle(AppTheme.textSecondary)
+        }
+        Spacer()
+        Button {
+          d.refresh(manual: true)
+        } label: {
+          Label(d.active.isEmpty ? "立即刷新额度" : "正在刷新…", systemImage: "arrow.clockwise")
+            .font(.system(size: scaled(12.5, factor: uiScale), weight: .medium))
+        }
+        .buttonStyle(.bordered)
+        .disabled(!d.active.isEmpty)
+      }
+
+      if forecastQuotas.isEmpty {
+        SurfaceCard(padding: 28) {
+          ContentUnavailableView(
+            "暂无可预测的额度窗口",
+            systemImage: "chart.line.downtrend.xyaxis",
+            description: Text("请先在「数据来源」启用 Codex、Antigravity 或 Gemini 网页额度并刷新。")
+          )
+          .frame(maxWidth: .infinity)
+        }
+      } else {
+        SurfaceCard(padding: 15, cornerRadius: 12) {
+          VStack(alignment: .leading, spacing: 14) {
+            // Provider / Account Selector
+            HStack(alignment: .center, spacing: 10) {
+              Text("选择账号与额度源")
+                .font(.system(size: scaled(13, factor: uiScale), weight: .semibold))
+                .foregroundStyle(AppTheme.textSecondary)
+              Spacer(minLength: 8)
+              providerSelectorPills
+            }
+
+            // Forecast Summary Cards per Bucket (Adaptive for narrow windows & comfortable scale)
+            let cols = [
+              GridItem(.adaptive(minimum: scaled(260, factor: uiScale)), spacing: 12, alignment: .top)
+            ]
+            LazyVGrid(columns: cols, spacing: 12) {
+              ForEach(activeForecasts) { f in
+                forecastSummaryCard(f)
+              }
+            }
+
+            // Burn Trajectory Chart
+            if let chartForecast = activeChartForecast {
+              forecastChartBox(chartForecast)
+            }
+
+            // Learned Personal 24-Hour Activity Rhythm
+            if let q = activeQuota {
+              let prov = QuotaForecastEngine.canonicalProvider(for: q)
+              let own = d.activityProfiles[prov]
+              let resolved = (own?.activeDays ?? 0) >= 3 ? own : d.activityProfiles["_all"]
+              let resolvedLabel = (own?.activeDays ?? 0) >= 3 ? prov : "全局"
+              if let profile = resolved, profile.activeDays >= 3 {
+                activityRhythmStrip(profile: profile, providerLabel: resolvedLabel)
+              }
+            }
+          }
+        }
+      }
+    }
+    .task {
+      await d.refreshForecasts()
+    }
+  }
+
+  private var providerSelectorPills: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 2.5) {
+        ForEach(Array(forecastQuotas.enumerated()), id: \.element.id) { idx, q in
+          let isSelected = q.id == activeQuota?.id
+          Button {
+            selectedQuotaID = q.id
+            selectedBucketName = ""
+          } label: {
+            Text(quotaTabLabel(q, index: idx))
+              .font(.system(size: scaled(11.5, factor: uiScale), weight: isSelected ? .semibold : .medium))
+              .foregroundStyle(isSelected ? AppTheme.textPrimary : AppTheme.textSecondary)
+              .lineLimit(1)
+              .padding(.horizontal, 9)
+              .padding(.vertical, 4.5)
+              .background(
+                isSelected ? AppTheme.segmentActive : Color.clear,
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+              .plainHitTarget(cornerRadius: 6, showHoverEffect: !isSelected)
+          }
+          .buttonStyle(.plain)
+        }
+      }
+      .padding(3)
+      .background(AppTheme.segmentTrack, in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+          .strokeBorder(AppTheme.borderSoft, lineWidth: 0.75)
+      )
+    }
+  }
+
+  private func forecastSummaryCard(_ f: QuotaBucketForecast) -> some View {
+    let headline = primaryHeadline(for: f)
+    let isSelectedForChart = activeChartForecast?.bucketName == f.bucketName
+    return Button {
+      selectedBucketName = f.bucketName
+    } label: {
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 6) {
+          Text(forecastBucketTitle(f.bucketName))
+            .font(.system(size: scaled(13, factor: uiScale), weight: .semibold))
+            .foregroundStyle(AppTheme.textPrimary)
+            .lineLimit(1)
+          BadgePill(text: f.status.label, tone: statusTone(f.status), compact: true)
+          Spacer(minLength: 4)
+          BadgePill(text: f.confidence.label, tone: .neutral, compact: true)
+        }
+
+        VStack(alignment: .leading, spacing: 2.5) {
+          Text(headline.title)
+            .font(.system(size: scaled(15, factor: uiScale), weight: .bold).monospacedDigit())
+            .foregroundStyle(headline.color)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+          Text(headline.detail)
+            .font(.system(size: scaled(12, factor: uiScale)).monospacedDigit())
+            .foregroundStyle(AppTheme.textSecondary)
+            .lineLimit(1)
+        }
+
+        ViewThatFits(in: .horizontal) {
+          metricChipsRow(f)
+          VStack(alignment: .leading, spacing: 5) {
+            metricChipsRow(f, includeCalibration: false)
+            if let tpp = f.weightedTokensPerPercent {
+              metricChip("1% ≈", value: "\(compact(Int(tpp))) 加权 tok", color: AppTheme.purpleText)
+            }
+          }
+        }
+
+        Text(forecastBasisText(f))
+          .font(.system(size: scaled(11, factor: uiScale)))
+          .foregroundStyle(AppTheme.textTertiary)
+          .lineLimit(1)
+      }
+      .padding(11)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(
+        AppTheme.surfaceSecondary.opacity(isSelectedForChart ? 0.85 : 0.45),
+        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 9, style: .continuous)
+          .strokeBorder(
+            isSelectedForChart ? AppTheme.teal.opacity(0.65) : AppTheme.borderSoft,
+            lineWidth: isSelectedForChart ? 1.2 : 0.75)
+      )
+    }
+    .buttonStyle(.plain)
+  }
+
+  private func metricChipsRow(_ f: QuotaBucketForecast, includeCalibration: Bool = true) -> some View {
+    HStack(spacing: 8) {
+      if f.windowKind == .short5h {
+        if let rate = f.burnRatePerHour {
+          metricChip("活跃速率", value: String(format: "%.1f%%/h", rate), color: AppTheme.blueText)
+        }
+        if let safe = f.safeBudgetPerHour {
+          metricChip("安全配速", value: String(format: "%.1f%%/h", safe), color: AppTheme.tealText)
+        }
+      } else if f.windowKind == .weekly7d {
+        if let rate = f.burnRatePerDay {
+          metricChip("近期日耗", value: String(format: "%.1f%%/天", rate), color: AppTheme.blueText)
+        }
+        if let safe = f.safeBudgetPerDay {
+          metricChip("安全预算", value: String(format: "%.1f%%/天", safe), color: AppTheme.tealText)
+        }
+      }
+      if includeCalibration, let tpp = f.weightedTokensPerPercent {
+        metricChip("1% ≈", value: "\(compact(Int(tpp))) 加权 tok", color: AppTheme.purpleText)
+      }
+    }
+  }
+
+  private func forecastBasisText(_ f: QuotaBucketForecast) -> String {
+    if f.status == .stalePendingRefresh {
+      return "快照时间早于当前重置周期，刷新后更新预测"
+    }
+    if f.windowKind == .weekly7d && f.usedPersonalSchedule {
+      let src = f.profileSourceLabel ?? "本地"
+      return "结合近 \(f.activeDays) 个活跃天（\(src)）个人作息 · \(f.sampleCount) 个周期采样"
+    }
+    if f.sampleCount >= 2 {
+      return "基于当前周期 \(f.sampleCount) 个刷新采样推演"
+    }
+    return "基于当前剩余与重置倒计时估算（持续刷新后将更精准）"
+  }
+
+  private func metricChip(_ label: String, value: String, color: Color) -> some View {
+    HStack(spacing: 4) {
+      Text(label)
+        .foregroundStyle(AppTheme.textTertiary)
+      Text(value)
+        .foregroundStyle(color)
+        .fontWeight(.semibold)
+    }
+    .font(.system(size: scaled(11, factor: uiScale)).monospacedDigit())
+    .padding(.horizontal, 7)
+    .padding(.vertical, 3)
+    .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+        .strokeBorder(AppTheme.borderSoft, lineWidth: 0.6)
+    )
+  }
+
+  private func forecastChartBox(_ f: QuotaBucketForecast) -> some View {
+    let histPoints = f.points.filter { !$0.isProjected }
+    let projPoints = f.points.filter { $0.isProjected }
+
+    return VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 8) {
+        Text("\(forecastBucketTitle(f.bucketName)) 剩余趋势与预测曲线")
+          .font(.system(size: scaled(12.5, factor: uiScale), weight: .semibold))
+          .foregroundStyle(AppTheme.textPrimary)
+        Spacer()
+        HStack(spacing: 10) {
+          legendItem(color: AppTheme.accent, dashed: false, label: "历史剩余")
+          legendItem(color: AppTheme.teal, dashed: true, label: "推演预测")
+          if f.reset != nil {
+            legendItem(color: AppTheme.amber, dashed: true, label: "官方重置")
+          }
+        }
+      }
+
+      if histPoints.count + projPoints.count < 2 {
+        Text("采样点积累中（至少需要 2 个观测点或有效消耗后绘制曲线）")
+          .font(.system(size: scaled(12, factor: uiScale)))
+          .foregroundStyle(AppTheme.textTertiary)
+          .frame(maxWidth: .infinity, alignment: .center)
+          .padding(.vertical, 24)
+      } else {
+        Chart {
+          ForEach(histPoints) { pt in
+            AreaMark(
+              x: .value("时间", pt.time),
+              y: .value("剩余%", pt.remaining)
+            )
+            .foregroundStyle(
+              LinearGradient(
+                colors: [AppTheme.accent.opacity(0.22), AppTheme.accent.opacity(0.02)],
+                startPoint: .top, endPoint: .bottom)
+            )
+            LineMark(
+              x: .value("时间", pt.time),
+              y: .value("剩余%", pt.remaining),
+              series: .value("序列", "历史")
+            )
+            .foregroundStyle(AppTheme.accent)
+            .lineStyle(StrokeStyle(lineWidth: 2))
+          }
+
+          ForEach(projPoints) { pt in
+            LineMark(
+              x: .value("时间", pt.time),
+              y: .value("剩余%", pt.remaining),
+              series: .value("序列", "预测")
+            )
+            .foregroundStyle(
+              f.status == .willExhaustBeforeReset ? AppTheme.red : AppTheme.teal
+            )
+            .lineStyle(StrokeStyle(lineWidth: 2, dash: [5, 4]))
+          }
+
+          RuleMark(y: .value("低额度警戒", d.prefs.threshold))
+            .foregroundStyle(AppTheme.amber.opacity(0.45))
+            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+
+          if let reset = f.reset {
+            RuleMark(x: .value("重置", reset))
+              .foregroundStyle(AppTheme.amber)
+              .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+              .annotation(position: .top, alignment: .trailing) {
+                Text("重置")
+                  .font(.system(size: scaled(10, factor: uiScale), weight: .semibold))
+                  .foregroundStyle(AppTheme.amberText)
+                  .padding(.horizontal, 5)
+                  .padding(.vertical, 1.5)
+                  .background(AppTheme.amberSoft, in: Capsule())
+              }
+          }
+        }
+        .chartYScale(domain: 0...100)
+        .chartYAxis {
+          AxisMarks(values: [0, 25, 50, 75, 100]) { val in
+            AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
+              .foregroundStyle(AppTheme.borderSoft)
+            AxisValueLabel {
+              if let v = val.as(Int.self) {
+                Text("\(v)%")
+                  .font(.system(size: scaled(10.5, factor: uiScale), design: .monospaced))
+                  .foregroundStyle(AppTheme.textTertiary)
+              }
+            }
+          }
+        }
+        .chartXAxis {
+          AxisMarks(values: .automatic(desiredCount: 5)) { _ in
+            AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
+              .foregroundStyle(AppTheme.borderSoft.opacity(0.6))
+            AxisValueLabel()
+              .font(.system(size: scaled(10.5, factor: uiScale), design: .monospaced))
+              .foregroundStyle(AppTheme.textTertiary)
+          }
+        }
+        .frame(height: scaled(172, factor: uiScale))
+      }
+    }
+    .padding(11)
+    .background(AppTheme.surfaceSecondary.opacity(0.35), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 9, style: .continuous)
+        .strokeBorder(AppTheme.borderSoft, lineWidth: 0.75)
+    )
+  }
+
+  private func legendItem(color: Color, dashed: Bool, label: String) -> some View {
+    HStack(spacing: 4) {
+      if dashed {
+        Rectangle()
+          .stroke(color, style: StrokeStyle(lineWidth: 1.8, dash: [3, 2]))
+          .frame(width: 14, height: 1.5)
+      } else {
+        Capsule()
+          .fill(color)
+          .frame(width: 14, height: 2.5)
+      }
+      Text(label)
+        .font(.system(size: scaled(10.5, factor: uiScale)))
+        .foregroundStyle(AppTheme.textTertiary)
+    }
+  }
+
+  private func activityRhythmStrip(profile: UsageActivityProfile, providerLabel: String) -> some View {
+    let peak = max(0.01, profile.hourlyWeights.max() ?? 0.04)
+    return VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        Text("个人 24 小时活跃权重（\(providerLabel) · 近 30 天 \(profile.activeDays) 个活跃天）")
+          .font(.system(size: scaled(11.5, factor: uiScale), weight: .medium))
+          .foregroundStyle(AppTheme.textSecondary)
+        Spacer()
+        Text(
+          String(
+            format: "工作日 %.2fx · 周末 %.2fx",
+            profile.weekdayFactor, profile.weekendFactor)
+        )
+        .font(.system(size: scaled(11, factor: uiScale), design: .monospaced))
+        .foregroundStyle(AppTheme.textTertiary)
+      }
+
+      HStack(alignment: .bottom, spacing: 3) {
+        ForEach(0..<24, id: \.self) { hour in
+          let ratio = min(1.0, max(0.08, profile.hourlyWeights[hour] / peak))
+          VStack(spacing: 2) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+              .fill(ratio > 0.65 ? AppTheme.teal : AppTheme.accent.opacity(0.35 + ratio * 0.45))
+              .frame(height: max(3, CGFloat(ratio) * 24))
+            if hour % 4 == 0 {
+              Text("\(hour)")
+                .font(.system(size: scaled(9.5, factor: uiScale), design: .monospaced))
+                .foregroundStyle(AppTheme.textTertiary)
+            } else {
+              Text(" ")
+                .font(.system(size: scaled(9.5, factor: uiScale)))
+            }
+          }
+          .frame(maxWidth: .infinity)
+          .help(String(format: "%02d:00 活跃占比 %.1f%%", hour, profile.hourlyWeights[hour] * 100))
+        }
+      }
+      .frame(height: 38)
+    }
+    .padding(.horizontal, 11)
+    .padding(.vertical, 9)
+    .background(AppTheme.surfaceSecondary.opacity(0.35), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 9, style: .continuous)
+        .strokeBorder(AppTheme.borderSoft, lineWidth: 0.75)
+    )
   }
 }
