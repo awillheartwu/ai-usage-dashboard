@@ -115,6 +115,15 @@ macOS「数据来源」与 Web 的 `t3AgyLive` 配置相互独立，默认关闭
 
 校验临时 CLI 日志中的登录身份，并检查原始文件在查询期间是否变化；无法确认时丢弃结果。临时目录中可能存在登录凭据、邮箱和 CLI 日志。成功或失败时清理目录，进程异常中断或断电可能留下 `aiusage-agy-*` 临时目录。不会将凭据和日志传给浏览器或小组件。关闭开关后停止使用这些凭据查询，不删除既有额度统计。
 
+### 远程机器只读同步（SSH）
+
+macOS「数据来源」支持可选配置多台远程机器（如 WSL、Linux 开发机或另一台 Mac），默认不配置、零后台连接。开启后通过系统 SSH 与 `rsync` 单向只读拉取：
+
+- 默认使用系统本机免密 SSH（`BatchMode=yes`）；也支持在编辑弹窗中显式选择「SSH 密码认证」，密码仅存入本机 macOS 钥匙串（Keychain），调用时通过临时 `0700` 目录下的 `SSH_ASKPASS` 传递（不出现在命令行参数或日志中）并在结束后立即删除。两种模式均遵循 `~/.ssh/known_hosts` 主机指纹校验，不静默关闭指纹验证。
+- 仅白名单拉取 `~/.codex/sessions`、`~/.codex/archived_sessions` 下的 `.jsonl`，`~/.gemini/antigravity*/conversations` 与 `~/.t3/userdata/providers/antigravity/*/antigravity-acp/conversations` 下的 `.db`（含同级 `-wal`/`-shm`），以及 `antigravity-acp/log/*.log`。
+- 显式排除所有其他文件与符号链接，绝不拉取远端 `auth.json`、`antigravity-oauth-token`、`jetski-standalone-oauth-token`、Cookie 或 SSH 私钥。
+- 镜像目录保存在本机应用数据目录的 `remotes/` 下（`0700` 权限）；不使用 `--delete`，远端离线或清理旧日志时保留本地已统计数据。移除远程机器时同时清理对应镜像目录与钥匙串中的远程 SSH 密码，不影响本地统计库。
+
 ### 会话归属读取哪些本地信息
 
 - 只读扫描 T3 Antigravity ACP 日志中的认证行，例如 `applyAuthResult: email=...`，以及对应的会话 UUID。

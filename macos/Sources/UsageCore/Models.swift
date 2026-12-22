@@ -18,6 +18,9 @@ public struct Event: Codable, Sendable, Identifiable, Equatable {
   public var source: String = "native"
   public var cost: Double? = nil
   public var currency: String? = nil
+  public var host: String? = nil
+
+  public static let localHostFilter = "__local__"
 }
 public struct Cursor: Codable, Sendable {
   public var offset: Int64 = 0

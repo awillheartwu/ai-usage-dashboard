@@ -470,6 +470,7 @@
 				<string>00000000000000000000003F</string>
 				<string>000000000000000000000041</string>
 				<string>000000000000000000000043</string>
+				<string>000000000000000000000045</string>
 			</array>
 			<key>isa</key>
 			<string>PBXSourcesBuildPhase</string>
@@ -689,6 +690,7 @@
 				<string>00000000000000000000003E</string>
 				<string>000000000000000000000040</string>
 				<string>000000000000000000000042</string>
+				<string>000000000000000000000044</string>
 				<string>000000000000000000000032</string>
 			</array>
 			<key>isa</key>
@@ -889,6 +891,24 @@
 		<dict>
 			<key>fileRef</key>
 			<string>000000000000000000000042</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>000000000000000000000044</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Sources/UsageCore/RemoteSync.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>000000000000000000000045</key>
+		<dict>
+			<key>fileRef</key>
+			<string>000000000000000000000044</string>
 			<key>isa</key>
 			<string>PBXBuildFile</string>
 		</dict>

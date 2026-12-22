@@ -47,6 +47,51 @@ enum Vault {
     else { throw DataIssue.login }
     return key
   }
+
+  private static func remoteQuery(_ hostId: String) -> [String: Any] {
+    [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: "local.aiusage.remote-ssh",
+      kSecAttrAccount as String: hostId,
+    ]
+  }
+
+  static func saveRemotePassword(_ password: String, hostId: String) throws {
+    let q = remoteQuery(hostId)
+    if password.isEmpty {
+      let rc = SecItemDelete(q as CFDictionary)
+      guard rc == errSecSuccess || rc == errSecItemNotFound else { throw DataIssue.denied }
+      return
+    }
+    let attrs = [kSecValueData as String: Data(password.utf8)]
+    let rc = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
+    if rc == errSecItemNotFound {
+      guard SecItemAdd(q.merging(attrs) { _, n in n } as CFDictionary, nil) == errSecSuccess
+      else { throw DataIssue.denied }
+    } else if rc != errSecSuccess {
+      throw DataIssue.denied
+    }
+  }
+
+  static func hasRemotePassword(hostId: String) -> Bool {
+    SecItemCopyMatching(remoteQuery(hostId) as CFDictionary, nil) == errSecSuccess
+  }
+
+  static func readRemotePassword(hostId: String) -> String? {
+    var out: CFTypeRef?
+    var q = remoteQuery(hostId)
+    q[kSecReturnData as String] = true
+    guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
+      let data = out as? Data,
+      let text = String(data: data, encoding: .utf8),
+      !text.isEmpty
+    else { return nil }
+    return text
+  }
+
+  static func deleteRemotePassword(hostId: String) {
+    _ = SecItemDelete(remoteQuery(hostId) as CFDictionary)
+  }
 }
 
 // Only use the account session created explicitly inside this app.

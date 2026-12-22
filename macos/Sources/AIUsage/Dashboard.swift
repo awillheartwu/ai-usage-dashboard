@@ -69,6 +69,7 @@ struct Preferences: Codable {
   var deepseekIntervalMinutes: Int = 15
   var geminiWebIntervalMinutes: Int = 30
   var showAllPricingModels: Bool = false
+  var remoteHosts: [RemoteHostConfig] = []
 
   enum CodingKeys: String, CodingKey {
     case sources, selected, window, menuMode, used, alerts, threshold, slots, folders, managers,
@@ -77,7 +78,7 @@ struct Preferences: Codable {
       pageSize, appearance, seededConfig, uiScale, t3AgyLive, enableThirdPartyFallback, autoSupplementHistory,
       displayCurrency, manualUsdToCnyRate, autoSyncPricingAndFX, retentionDays,
       popoverShowAllAgyAccounts, codexIntervalMinutes, agyIntervalMinutes, deepseekIntervalMinutes,
-      geminiWebIntervalMinutes, showAllPricingModels
+      geminiWebIntervalMinutes, showAllPricingModels, remoteHosts
   }
 
   init() {}
@@ -139,6 +140,7 @@ struct Preferences: Codable {
       max(10, try c.decodeIfPresent(Int.self, forKey: .geminiWebIntervalMinutes) ?? 30)
     showAllPricingModels =
       try c.decodeIfPresent(Bool.self, forKey: .showAllPricingModels) ?? false
+    remoteHosts = try c.decodeIfPresent([RemoteHostConfig].self, forKey: .remoteHosts) ?? []
   }
 }
 enum SectionID: String, CaseIterable, Identifiable {
@@ -278,6 +280,12 @@ enum SectionID: String, CaseIterable, Identifiable {
   var provider = ""
   var model = ""
   var account = ""
+  var hostFilter = ""
+  var availableHosts: [String] = []
+  var remoteStatuses = [String: RemoteSyncStatus]()
+  var remoteSyncing = Set<String>()
+  @ObservationIgnored private var remoteAttempts = [String: Date]()
+  private let dataDirectory: URL
   var sortKey: RequestSortKey = .time
   var sortAscending = false
   var page = 0
@@ -453,29 +461,35 @@ enum SectionID: String, CaseIterable, Identifiable {
     events.filter {
       (provider.isEmpty || provider == $0.provider) && (model.isEmpty || model == $0.model)
         && (account.isEmpty || account == ($0.account ?? "未知"))
+        && (hostFilter.isEmpty
+          || (hostFilter == Event.localHostFilter ? ($0.host ?? "").isEmpty : $0.host == hostFilter))
     }
   }
   init(isolated: Bool = false, temporary: URL? = nil) {
+    let defaultDir = FileManager.default.urls(
+      for: .applicationSupportDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("AIUsage")
     if let temporary {
       persistsPreferences = false
+      dataDirectory = temporary
       prefs = Preferences()
       store = try? Store(directory: temporary)
       return
     }
     if isolated {
       persistsPreferences = false
+      dataDirectory = defaultDir
       prefs = Preferences()
       store = nil
       return
     }
     persistsPreferences = true
+    dataDirectory = defaultDir
     prefs =
       (UserDefaults.standard.data(forKey: "settings").flatMap {
         try? JSONDecoder().decode(Preferences.self, from: $0)
       }) ?? Preferences()
-    store = try? Store(
-      directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("AIUsage"))
+    store = try? Store(directory: defaultDir)
     if store == nil { scanError = "无法打开本地统计库" }
   }
   func boot() {
@@ -512,6 +526,7 @@ enum SectionID: String, CaseIterable, Identifiable {
       }
       await scan()
       await pruneExpiredHistory(manual: false)
+      syncAllRemotes(manual: false)
       tick()
       while !Task.isCancelled {
         try? await Task.sleep(for: .seconds(isPopoverOpen || isMainWindowOpen ? 30 : 60))
@@ -539,7 +554,95 @@ enum SectionID: String, CaseIterable, Identifiable {
       Task { await reload() }
     }
     if clock.timeIntervalSince(lastScan ?? .distantPast) >= 180 { Task { await scan() } }
+    syncAllRemotes(manual: false)
     refresh(manual: false)
+  }
+
+  private func remoteScanSources() -> [RemoteScanSource] {
+    prefs.remoteHosts.filter(\.enabled).map { host in
+      RemoteScanSource(
+        host: host.name,
+        home: RemoteSync.mirrorHome(baseDirectory: dataDirectory, hostId: host.id),
+        defaultAgyAccount: host.defaultAgyAccount)
+    }
+  }
+
+  private func remoteMirrorHomes() -> [URL] {
+    prefs.remoteHosts.filter(\.enabled).map {
+      RemoteSync.mirrorHome(baseDirectory: dataDirectory, hostId: $0.id)
+    }
+  }
+
+  func syncRemoteHost(_ host: RemoteHostConfig, manual: Bool = false) async {
+    guard !remoteSyncing.contains(host.id) else { return }
+    remoteSyncing.insert(host.id)
+    remoteAttempts[host.id] = Date()
+    let baseDir = dataDirectory
+    let password = host.authMode == .password ? Vault.readRemotePassword(hostId: host.id) : nil
+    let status = await RemoteSync.sync(host: host, baseDirectory: baseDir, password: password)
+    remoteSyncing.remove(host.id)
+    remoteStatuses[host.id] = status
+    if status.ok && (status.fileCount > 0 || manual) {
+      await scan()
+    }
+  }
+
+  func testRemoteHost(_ host: RemoteHostConfig, passwordOverride: String?) async -> RemoteSyncStatus {
+    let pw: String?
+    if host.authMode == .password {
+      if let passwordOverride, !passwordOverride.isEmpty {
+        pw = passwordOverride
+      } else {
+        pw = Vault.readRemotePassword(hostId: host.id)
+      }
+    } else {
+      pw = nil
+    }
+    return await RemoteSync.testConnection(host: host, password: pw)
+  }
+
+  func syncAllRemotes(manual: Bool = false) {
+    let clock = Date()
+    for host in prefs.remoteHosts where host.enabled {
+      guard !remoteSyncing.contains(host.id) else { continue }
+      if !manual {
+        let interval = Double(min(60, max(2, host.intervalMinutes))) * 60.0
+        if clock.timeIntervalSince(remoteAttempts[host.id] ?? .distantPast) < interval {
+          continue
+        }
+      }
+      Task { await syncRemoteHost(host, manual: manual) }
+    }
+  }
+
+  func addOrUpdateRemoteHost(_ host: RemoteHostConfig) {
+    if let idx = prefs.remoteHosts.firstIndex(where: { $0.id == host.id }) {
+      prefs.remoteHosts[idx] = host
+    } else {
+      prefs.remoteHosts.append(host)
+    }
+    if host.enabled && started {
+      Task { await syncRemoteHost(host, manual: true) }
+    } else {
+      Task { await scan() }
+    }
+  }
+
+  func removeRemoteHost(id: String) {
+    prefs.remoteHosts.removeAll { $0.id == id }
+    remoteStatuses.removeValue(forKey: id)
+    remoteAttempts.removeValue(forKey: id)
+    remoteSyncing.remove(id)
+    Vault.deleteRemotePassword(hostId: id)
+    RemoteSync.removeMirror(baseDirectory: dataDirectory, hostId: id)
+    Task { await scan() }
+  }
+
+  func setHostFilter(_ value: String) {
+    guard hostFilter != value else { return }
+    hostFilter = value
+    page = 0
+    applyFilters()
   }
   func interval(_ id: String) -> Double {
     switch id {
@@ -787,7 +890,10 @@ enum SectionID: String, CaseIterable, Identifiable {
     }
     if started && config == nil && prefs.autoDiscoverConfig { discover() }
     do {
-      let result = try await store.scan(home: home, extra: prefs.folders, force: force)
+      let remotes = remoteScanSources()
+      let remoteHomes = remoteMirrorHomes()
+      let result = try await store.scan(
+        home: home, extra: prefs.folders, remotes: remotes, force: force)
 
       guard cacheGeneration == gen else { return }
       let previous = lastScan
@@ -798,7 +904,8 @@ enum SectionID: String, CaseIterable, Identifiable {
       if let config = mapping, force || previous == nil || result.changes > 0 {
         let base = home
         do {
-          hints = try await attribution.hints(home: base, config: config, force: force)
+          hints = try await attribution.hints(
+            home: base, config: config, extraHomes: remoteHomes, force: force)
         } catch {
           scanError = "归属映射不可用"
           hints = [:]
@@ -981,6 +1088,7 @@ enum SectionID: String, CaseIterable, Identifiable {
     let curProvider = provider
     let curModel = model
     let curAccount = account
+    let curHost = hostFilter
     let curSortKey = sortKey
     let curSortAsc = sortAscending
     let curPage = page
@@ -1002,19 +1110,21 @@ enum SectionID: String, CaseIterable, Identifiable {
       // Zero-allocation SQLite streaming: never materialize 65k Event structs in Dashboard RAM.
       let opts = try await store.filterOptions(
         from: from, to: to, bindings: bindings, hints: currentHints)
+      let hostList = try await store.hosts(from: from, to: to)
       let rangeSnap = try await store.analytics(
         from: from, to: to, range: curRange,
-        provider: curProvider, model: curModel, account: curAccount,
+        provider: curProvider, model: curModel, account: curAccount, host: curHost,
         bindings: bindings, hints: currentHints, prices: prices)
       let reqPage = try await store.requestsPage(
         from: from, to: to,
-        provider: curProvider, model: curModel, account: curAccount,
+        provider: curProvider, model: curModel, account: curAccount, host: curHost,
         sortKey: curSortKey, ascending: curSortAsc, page: curPage, pageSize: curPageSize,
         bindings: bindings, hints: currentHints)
       guard revision == stamp, isMainWindowOpen else { return }
 
       availableAccounts = opts.accounts
       availableModels = opts.models
+      availableHosts = hostList
       usedModelNames.formUnion(opts.models)
       if filterRevision == filterStamp {
         rangeSummary = rangeSnap.summary
@@ -1158,6 +1268,7 @@ enum SectionID: String, CaseIterable, Identifiable {
     provider = ""
     account = ""
     model = ""
+    hostFilter = ""
     page = 0
     applyFilters()
   }
@@ -1180,6 +1291,7 @@ enum SectionID: String, CaseIterable, Identifiable {
     let curProvider = provider
     let curModel = model
     let curAccount = account
+    let curHost = hostFilter
     let curSortKey = sortKey
     let curSortAsc = sortAscending
     let curPageSize = prefs.pageSize
@@ -1190,12 +1302,12 @@ enum SectionID: String, CaseIterable, Identifiable {
       do {
         let rangeSnap = try await store.analytics(
           from: from, to: to, range: curRange,
-          provider: curProvider, model: curModel, account: curAccount,
+          provider: curProvider, model: curModel, account: curAccount, host: curHost,
           bindings: bindings, hints: currentHints, prices: prices)
         guard !Task.isCancelled, rev == filterRevision else { return }
         let reqPage = try await store.requestsPage(
           from: from, to: to,
-          provider: curProvider, model: curModel, account: curAccount,
+          provider: curProvider, model: curModel, account: curAccount, host: curHost,
           sortKey: curSortKey, ascending: curSortAsc, page: 0, pageSize: curPageSize,
           bindings: bindings, hints: currentHints)
         guard !Task.isCancelled, isMainWindowOpen, rev == filterRevision else { return }
@@ -1229,6 +1341,7 @@ enum SectionID: String, CaseIterable, Identifiable {
     let curProvider = provider
     let curModel = model
     let curAccount = account
+    let curHost = hostFilter
     let curSortKey = sortKey
     let curSortAsc = sortAscending
     let curPage = page
@@ -1239,7 +1352,7 @@ enum SectionID: String, CaseIterable, Identifiable {
       do {
         let reqPage = try await store.requestsPage(
           from: from, to: to,
-          provider: curProvider, model: curModel, account: curAccount,
+          provider: curProvider, model: curModel, account: curAccount, host: curHost,
           sortKey: curSortKey, ascending: curSortAsc, page: curPage, pageSize: curPageSize,
           bindings: bindings, hints: currentHints)
         guard !Task.isCancelled, isMainWindowOpen, rev == pageRevision else { return }
@@ -1454,8 +1567,10 @@ enum SectionID: String, CaseIterable, Identifiable {
     let allAccounts = Set(
       events.filter { $0.provider == "Antigravity" }.map { $0.account ?? "未知" })
     let allModels = Set(events.map(\.model))
+    let allHosts = Set(events.compactMap { ($0.host?.isEmpty == false) ? $0.host : nil })
     availableAccounts = allAccounts.sorted()
     availableModels = allModels.sorted()
+    availableHosts = allHosts.sorted()
     recomputeRangeFromMemory()
   }
 

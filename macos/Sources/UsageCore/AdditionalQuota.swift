@@ -185,20 +185,24 @@ public enum Attribution {
     private var cache = [SHA256.Digest: Evidence]()
     public init() {}
 
-    public func hints(home: URL, config: URL, force: Bool = false) throws -> [String: String] {
+    public func hints(
+      home: URL, config: URL, extraHomes: [URL] = [], force: Bool = false
+    ) throws -> [String: String] {
       if force { cache.removeAll() }
-      return try Attribution.hints(home: home, config: config, cache: &cache)
+      return try Attribution.hints(home: home, config: config, extraHomes: extraHomes, cache: &cache)
     }
   }
 
   /// Derive hints only from unambiguous log files. Never persist raw log text or email.
-  public static func hints(home: URL, config: URL) throws -> [String: String] {
+  public static func hints(
+    home: URL, config: URL, extraHomes: [URL] = []
+  ) throws -> [String: String] {
     var cache = [SHA256.Digest: Evidence]()
-    return try hints(home: home, config: config, cache: &cache)
+    return try hints(home: home, config: config, extraHomes: extraHomes, cache: &cache)
   }
 
   private static func hints(
-    home: URL, config: URL, cache: inout [SHA256.Digest: Evidence]
+    home: URL, config: URL, extraHomes: [URL], cache: inout [SHA256.Digest: Evidence]
   ) throws -> [String: String] {
     var next = [SHA256.Digest: Evidence]()
     defer { cache = next }
@@ -228,66 +232,76 @@ public enum Attribution {
       options: .caseInsensitive)
     let uuid = try NSRegularExpression(
       pattern: #"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"#, options: .caseInsensitive)
-    let root = home.appendingPathComponent(".t3/userdata/providers/antigravity")
     let fm = FileManager.default
     var found = [String: Set<String>]()
     let system = LocalConfig.identity(
       home.appendingPathComponent(".gemini/jetski-standalone-oauth-token"))
-    for profile in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
-      let dir = profile.appendingPathComponent("antigravity-acp")
-      guard
-        let dbs = try? fm.contentsOfDirectory(
-          at: dir.appendingPathComponent("conversations"), includingPropertiesForKeys: nil)
-      else { continue }
-      let logs =
-        (try? fm.contentsOfDirectory(
-          at: dir.appendingPathComponent("log"), includingPropertiesForKeys: [.fileSizeKey])) ?? []
-      let ids = Set(
-        dbs.filter { $0.pathExtension == "db" }.map {
-          $0.deletingPathExtension().lastPathComponent.lowercased()
-        })
-      var local = [String: Set<String>]()
-      for log in logs where log.pathExtension == "log" {
-        guard let size = try? log.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-          size < 16 * 1024 * 1024,
-          let data = try? Data(contentsOf: log)
+    let roots: [(URL, Bool)] = [(home, false)] + extraHomes.map { ($0, true) }
+    for (baseHome, isRemote) in roots {
+      let root = baseHome.appendingPathComponent(".t3/userdata/providers/antigravity")
+      for profile in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
+        let dir = profile.appendingPathComponent("antigravity-acp")
+        guard
+          let dbs = try? fm.contentsOfDirectory(
+            at: dir.appendingPathComponent("conversations"), includingPropertiesForKeys: nil)
         else { continue }
-        let digest = SHA256.hash(data: data)
-        let evidence = cache[digest] ?? autoreleasepool {
-          let text = String(decoding: data, as: UTF8.self)
-          let range = NSRange(text.startIndex..., in: text)
-          var result = Evidence()
-          auth.enumerateMatches(in: text, range: range) { match, _, _ in
-            guard let match, let r = Range(match.range(at: 1), in: text) else { return }
-            result.identities.insert(LocalConfig.digest(text[r].lowercased()))
-          }
-          if !result.identities.isEmpty {
-            uuid.enumerateMatches(in: text, range: range) { match, _, _ in
-              guard let match, let r = Range(match.range, in: text) else { return }
-              let id = text[r].lowercased()
-              if result.sessions.count < 64 || ids.contains(id) {
-                result.sessions.insert(id)
-              } else {
-                result.complete = false
+        let logs =
+          (try? fm.contentsOfDirectory(
+            at: dir.appendingPathComponent("log"), includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        let ids = Set(
+          dbs.filter { $0.pathExtension == "db" }.map {
+            $0.deletingPathExtension().lastPathComponent.lowercased()
+          })
+        var local = [String: Set<String>]()
+        for log in logs where log.pathExtension == "log" {
+          guard let size = try? log.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+            size < 16 * 1024 * 1024,
+            let data = try? Data(contentsOf: log)
+          else { continue }
+          let digest = SHA256.hash(data: data)
+          let evidence = cache[digest] ?? autoreleasepool {
+            let text = String(decoding: data, as: UTF8.self)
+            let range = NSRange(text.startIndex..., in: text)
+            var result = Evidence()
+            auth.enumerateMatches(in: text, range: range) { match, _, _ in
+              guard let match, let r = Range(match.range(at: 1), in: text) else { return }
+              result.identities.insert(LocalConfig.digest(text[r].lowercased()))
+            }
+            if !result.identities.isEmpty {
+              uuid.enumerateMatches(in: text, range: range) { match, _, _ in
+                guard let match, let r = Range(match.range, in: text) else { return }
+                let id = text[r].lowercased()
+                if result.sessions.count < 64 || ids.contains(id) {
+                  result.sessions.insert(id)
+                } else {
+                  result.complete = false
+                }
               }
             }
+            return result
           }
-          return result
+          if evidence.complete && next.count < 256 && evidence.sessions.count <= 64
+            && evidence.identities.count <= 8
+          {
+            next[digest] = evidence
+          }
+          for id in evidence.sessions where ids.contains(id) {
+            local[id, default: []].formUnion(evidence.identities)
+          }
         }
-        if evidence.complete && next.count < 256 && evidence.sessions.count <= 64
-          && evidence.identities.count <= 8
-        {
-          next[digest] = evidence
+        // For remote mirrors we never copy OAuth tokens and never guess from local Mac's
+        // system login or profile name; only unambiguous remote log auth lines are used.
+        let fallback: String? = isRemote
+          ? nil
+          : (LocalConfig.identity(dir.appendingPathComponent("antigravity-oauth-token"))
+            ?? system ?? "profile:" + profile.lastPathComponent)
+        for id in ids {
+          if let logIds = local[id] {
+            found[id, default: []].formUnion(logIds)
+          } else if let fallback {
+            found[id, default: []].insert(fallback)
+          }
         }
-        for id in evidence.sessions where ids.contains(id) {
-          local[id, default: []].formUnion(evidence.identities)
-        }
-      }
-      let fallback =
-        LocalConfig.identity(dir.appendingPathComponent("antigravity-oauth-token"))
-        ?? system ?? "profile:" + profile.lastPathComponent
-      for id in ids {
-        found[id, default: []].formUnion(local[id] ?? [fallback])
       }
     }
     return found.compactMapValues { ids in

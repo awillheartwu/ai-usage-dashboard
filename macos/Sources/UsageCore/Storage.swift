@@ -55,7 +55,7 @@ private final class Database {
     )
     var version = 0
     try query("PRAGMA user_version") { version = Int(sqlite3_column_int($0, 0)) }
-    guard version <= 2 else { throw StoreError.unexpectedSchema }
+    guard version <= 3 else { throw StoreError.unexpectedSchema }
     try exec(
       """
       CREATE TABLE IF NOT EXISTS events(
@@ -77,7 +77,8 @@ private final class Database {
         first_ms INTEGER,
         status INTEGER,
         cost REAL,
-        currency TEXT
+        currency TEXT,
+        host TEXT
       );
       CREATE INDEX IF NOT EXISTS chronological ON events(time,id);
       CREATE INDEX IF NOT EXISTS matching ON events(signature,time);
@@ -86,11 +87,15 @@ private final class Database {
       """)
     if version < 2 {
       try migrateToV2()
+    }
+    if version < 3 {
+      try migrateToV3()
     } else {
       try exec(
         """
         CREATE INDEX IF NOT EXISTS events_provider_time ON events(provider, time DESC, id DESC);
         CREATE INDEX IF NOT EXISTS events_model ON events(model);
+        CREATE INDEX IF NOT EXISTS events_host_time ON events(host, time DESC, id DESC);
         """)
     }
   }
@@ -143,6 +148,30 @@ private final class Database {
         CREATE INDEX IF NOT EXISTS events_provider_time ON events(provider, time DESC, id DESC);
         CREATE INDEX IF NOT EXISTS events_model ON events(model);
         PRAGMA user_version=2;
+        """)
+    }
+    sqlite3_db_release_memory(handle)
+  }
+  private func migrateToV3() throws {
+    try transaction {
+      var existing = Set<String>()
+      try query("PRAGMA table_info(events)") { ptr in
+        if let name = sqlite3_column_text(ptr, 1) {
+          existing.insert(String(cString: name))
+        }
+      }
+      if !existing.contains("host") {
+        try exec("ALTER TABLE events ADD COLUMN host TEXT")
+      }
+      try exec(
+        """
+        UPDATE events SET
+          host = json_extract(CAST(value AS TEXT), '$.host')
+        WHERE host IS NULL AND json_extract(CAST(value AS TEXT), '$.host') IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS events_provider_time ON events(provider, time DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS events_model ON events(model);
+        CREATE INDEX IF NOT EXISTS events_host_time ON events(host, time DESC, id DESC);
+        PRAGMA user_version=3;
         """)
     }
     sqlite3_db_release_memory(handle)
@@ -219,15 +248,15 @@ private final class Database {
       INSERT OR REPLACE INTO events(
         id, time, source, signature, value,
         provider, model, session, input, cached, output,
-        write_tokens, reasoning, account, duration, first_ms, status, cost, currency
-      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        write_tokens, reasoning, account, duration, first_ms, status, cost, currency, host
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       """,
       [
         e.id, e.time.timeIntervalSince1970, e.source, e.signature, try JSONEncoder().encode(e),
         e.provider, e.model, e.session, e.input, e.cached ?? NSNull(), e.output,
         e.write ?? NSNull(), e.reasoning ?? NSNull(), e.account ?? NSNull(),
         e.duration ?? NSNull(), e.first ?? NSNull(), e.status ?? NSNull(),
-        e.cost ?? NSNull(), e.currency ?? NSNull(),
+        e.cost ?? NSNull(), e.currency ?? NSNull(), e.host ?? NSNull(),
       ])
   }
   func releaseMemory() {
@@ -323,13 +352,29 @@ public actor Store {
     let source = extraSource.map { baseSource + "+" + $0 } ?? baseSource
     let cost = colDouble(row, 16)
     let currency = colText(row, 17)
+    let host = colText(row, 18)
     let account = resolveAccount(
       provider: provider, session: session, stored: storedAccount, bindings: bindings, hints: hints)
     return Event(
       id: id, time: time, provider: provider, model: model, session: session,
       input: input, cached: cached, output: output, write: write, reasoning: reasoning,
       account: account, duration: duration, first: first, status: status,
-      source: source, cost: cost, currency: currency)
+      source: source, cost: cost, currency: currency, host: host)
+  }
+
+  public func hosts(from: Date, to: Date) throws -> [String] {
+    var result = Set<String>()
+    try db.query(
+      """
+      SELECT DISTINCT e.host FROM events e
+      WHERE e.time >= ? AND e.time < ? AND NOT EXISTS(SELECT 1 FROM links WHERE imported = e.id)
+        AND e.host IS NOT NULL AND e.host != ''
+      """,
+      [from.timeIntervalSince1970, to.timeIntervalSince1970]
+    ) { row in
+      if let host = Self.colText(row, 0), !host.isEmpty { result.insert(host) }
+    }
+    return result.sorted()
   }
 
   public func filterOptions(
@@ -371,7 +416,7 @@ public actor Store {
   // and commits by other connections, even when the date range is unchanged.
   private struct CountKey: Equatable {
     let from, to: Date
-    let provider, model: Data
+    let provider, model, host: Data
     let account: String
     let bindings, hints: [String: String]
     let changes: Int64
@@ -381,12 +426,13 @@ public actor Store {
 
   private func countKey(
     _ from: Date, _ to: Date, _ provider: String, _ model: String, _ account: String,
-    _ bindings: [String: String], _ hints: [String: String]
+    _ host: String, _ bindings: [String: String], _ hints: [String: String]
   ) throws -> CountKey {
     var version: Int64 = 0
     try db.query("PRAGMA data_version") { version = sqlite3_column_int64($0, 0) }
     return CountKey(
       from: from, to: to, provider: Data(provider.utf8), model: Data(model.utf8),
+      host: Data(host.utf8),
       account: account, bindings: account.isEmpty ? [:] : bindings,
       hints: account.isEmpty ? [:] : hints,
       changes: sqlite3_total_changes64(db.handle), version: version)
@@ -394,7 +440,7 @@ public actor Store {
 
   public func analytics(
     from: Date, to: Date, range: TimeRange,
-    provider: String = "", model: String = "", account: String = "",
+    provider: String = "", model: String = "", account: String = "", host: String = "",
     bindings: [String: String] = [:], hints: [String: String] = [:],
     prices: [Price] = []
   ) throws -> AnalyticsSnapshot {
@@ -413,6 +459,12 @@ public actor Store {
       clauses.append("e.model = ?")
       args.append(model)
     }
+    if host == Event.localHostFilter {
+      clauses.append("(e.host IS NULL OR e.host = '')")
+    } else if !host.isEmpty {
+      clauses.append("e.host = ?")
+      args.append(host)
+    }
     let sql = """
       SELECT
         e.time, e.provider, e.model, e.session, e.input, e.cached, e.output, e.write_tokens,
@@ -426,7 +478,7 @@ public actor Store {
       LEFT JOIN events extra ON l.imported = extra.id
       WHERE \(clauses.joined(separator: " AND "))
       """
-    let key = try countKey(from, to, provider, model, account, bindings, hints)
+    let key = try countKey(from, to, provider, model, account, host, bindings, hints)
     var acc = AnalyticsAccumulator(range: range, prices: prices)
     let filterAccount = !account.isEmpty
     try db.query(sql, args) { row in
@@ -457,7 +509,7 @@ public actor Store {
 
   public func requestsPage(
     from: Date, to: Date,
-    provider: String = "", model: String = "", account: String = "",
+    provider: String = "", model: String = "", account: String = "", host: String = "",
     sortKey: RequestSortKey = .time, ascending: Bool = false,
     page: Int = 0, pageSize: Int = 50,
     bindings: [String: String] = [:], hints: [String: String] = [:]
@@ -477,6 +529,12 @@ public actor Store {
     if !model.isEmpty {
       clauses.append("e.model = ?")
       args.append(model)
+    }
+    if host == Event.localHostFilter {
+      clauses.append("(e.host IS NULL OR e.host = '')")
+    } else if !host.isEmpty {
+      clauses.append("e.host = ?")
+      args.append(host)
     }
     let whereSQL = clauses.joined(separator: " AND ")
     let dir = ascending ? "ASC" : "DESC"
@@ -500,10 +558,11 @@ public actor Store {
       COALESCE(e.status, extra.status),
       e.source, extra.source,
       CASE WHEN e.cost IS NOT NULL THEN e.cost ELSE extra.cost END,
-      CASE WHEN e.cost IS NOT NULL THEN e.currency ELSE extra.currency END
+      CASE WHEN e.cost IS NOT NULL THEN e.currency ELSE extra.currency END,
+      e.host
       """
 
-    let key = try countKey(from, to, provider, model, account, bindings, hints)
+    let key = try countKey(from, to, provider, model, account, host, bindings, hints)
     func matches(_ row: OpaquePointer) -> Bool {
       let resolved = Self.resolveAccount(
         provider: Self.colText(row, 0) ?? "", session: Self.colText(row, 1) ?? "",
@@ -633,7 +692,8 @@ public actor Store {
         COALESCE(e.status, extra.status),
         e.source, extra.source,
         CASE WHEN e.cost IS NOT NULL THEN e.cost ELSE extra.cost END,
-        CASE WHEN e.cost IS NOT NULL THEN e.currency ELSE extra.currency END
+        CASE WHEN e.cost IS NOT NULL THEN e.currency ELSE extra.currency END,
+        e.host
       FROM events e
       LEFT JOIN links l ON l.native = e.id
       LEFT JOIN events extra ON l.imported = extra.id
@@ -906,11 +966,15 @@ public actor Store {
   private var scanStamps = [String: String]()
   private var scanVersion: Int64?
 
-  public func scan(home: URL, extra: [URL] = [], force: Bool = false) throws -> Scan {
-    try autoreleasepool { try scanFiles(home: home, extra: extra, force: force) }
+  public func scan(
+    home: URL, extra: [URL] = [], remotes: [RemoteScanSource] = [], force: Bool = false
+  ) throws -> Scan {
+    try autoreleasepool { try scanFiles(home: home, extra: extra, remotes: remotes, force: force) }
   }
 
-  private func scanFiles(home: URL, extra: [URL], force: Bool) throws -> Scan {
+  private func scanFiles(
+    home: URL, extra: [URL], remotes: [RemoteScanSource], force: Bool
+  ) throws -> Scan {
     var version: Int64 = 0
     try db.query("PRAGMA data_version") { version = sqlite3_column_int64($0, 0) }
     if scanVersion != version || force { scanStamps.removeAll() }
@@ -921,18 +985,36 @@ public actor Store {
     var complete = true
     recent = []
     let fm = FileManager.default
-    let roots = [
-      ".codex/sessions", ".codex/archived_sessions", ".gemini/antigravity/conversations",
-      ".gemini/antigravity-cli/conversations",
-    ].map { home.appendingPathComponent($0) }
-    let profiles = home.appendingPathComponent(".t3/userdata/providers/antigravity")
-    let profileDirs = try? fm.contentsOfDirectory(at: profiles, includingPropertiesForKeys: nil)
-    if profileDirs == nil && (access(profiles.path, F_OK) == 0 || errno != ENOENT) {
-      complete = false
+    struct ScanRoot {
+      let url: URL
+      let host: String?
+      let defaultAgyAccount: String?
     }
-    let acp = (profileDirs ?? [])
-      .map { $0.appendingPathComponent("antigravity-acp/conversations") }
-    for root in roots + acp + extra {
+    func homeRoots(base: URL, host: String?, defaultAgyAccount: String?) -> [ScanRoot] {
+      let standard = [
+        ".codex/sessions", ".codex/archived_sessions", ".gemini/antigravity/conversations",
+        ".gemini/antigravity-cli/conversations",
+      ].map { ScanRoot(url: base.appendingPathComponent($0), host: host, defaultAgyAccount: defaultAgyAccount) }
+      let profiles = base.appendingPathComponent(".t3/userdata/providers/antigravity")
+      let profileDirs = try? fm.contentsOfDirectory(at: profiles, includingPropertiesForKeys: nil)
+      if profileDirs == nil && (access(profiles.path, F_OK) == 0 || errno != ENOENT) {
+        complete = false
+      }
+      let acp = (profileDirs ?? []).map {
+        ScanRoot(
+          url: $0.appendingPathComponent("antigravity-acp/conversations"),
+          host: host, defaultAgyAccount: defaultAgyAccount)
+      }
+      return standard + acp
+    }
+    var scanRoots = homeRoots(base: home, host: nil, defaultAgyAccount: nil)
+    scanRoots += extra.map { ScanRoot(url: $0, host: nil, defaultAgyAccount: nil) }
+    for remote in remotes {
+      scanRoots += homeRoots(
+        base: remote.home, host: remote.host, defaultAgyAccount: remote.defaultAgyAccount)
+    }
+    for entry in scanRoots {
+      let root = entry.url
       if !fm.fileExists(atPath: root.path) {
         if access(root.path, F_OK) != 0 && errno != ENOENT { complete = false }
         continue
@@ -949,6 +1031,7 @@ public actor Store {
         complete = false
         continue
       }
+      let metaTag = (entry.host ?? "") + "|" + (entry.defaultAgyAccount ?? "")
       for case let url as URL in it {
         try Task.checkCancellation()
         let agy = url.pathExtension == "db"
@@ -969,7 +1052,10 @@ public actor Store {
           if agy, let wal = try? fm.attributesOfItem(atPath: url.path + "-wal") {
             stamp += fingerprint(wal)
           }
-          if recent.count < 48, let modified = attrs[.modificationDate] as? Date,
+          if !metaTag.isEmpty && metaTag != "|" {
+            stamp += "|meta:" + metaTag
+          }
+          if entry.host == nil, recent.count < 48, let modified = attrs[.modificationDate] as? Date,
             Date().timeIntervalSince(modified) < 3600
           {
             recent.append(url)
@@ -982,11 +1068,23 @@ public actor Store {
             continue
           }
           var cursor = old?.cursor ?? Cursor()
-          if force || old?.stamp.split(separator: "-").first != stamp.split(separator: "-").first {
+          let oldMeta = old?.stamp.components(separatedBy: "|meta:").dropFirst().joined(separator: "|meta:") ?? ""
+          let newMeta = stamp.components(separatedBy: "|meta:").dropFirst().joined(separator: "|meta:")
+          if force || old?.stamp.split(separator: "-").first != stamp.split(separator: "-").first
+            || oldMeta != newMeta
+          {
             cursor = Cursor()
           }
-          let events = try autoreleasepool {
+          var events = try autoreleasepool {
             try agy ? AGY.read(url, cursor: &cursor) : Codex.read(url, cursor: &cursor)
+          }
+          if entry.host != nil || (agy && entry.defaultAgyAccount != nil) {
+            for idx in events.indices {
+              if let host = entry.host { events[idx].host = host }
+              if agy, events[idx].account == nil, let acc = entry.defaultAgyAccount, !acc.isEmpty {
+                events[idx].account = acc
+              }
+            }
           }
           // A native-only database can require a full scan to prove there are
           // no imports. Idle scans and metadata-only changes need no reconciliation.

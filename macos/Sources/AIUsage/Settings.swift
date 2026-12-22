@@ -1382,6 +1382,19 @@ struct SourcesView: View {
   @State private var geminiSheetSlot = 0
   @State private var showDeepSeekKeySheet = false
   @State private var deepSeekKeyInput = ""
+  @State private var showRemoteSheet = false
+  @State private var editingRemoteID: String? = nil
+  @State private var remoteNameInput = ""
+  @State private var remoteTargetInput = ""
+  @State private var remoteIntervalInput = 5
+  @State private var remoteDefaultAgyInput = ""
+  @State private var remoteEnabledInput = true
+  @State private var remoteAuthModeInput: RemoteAuthMode = .key
+  @State private var remotePasswordInput = ""
+  @State private var remoteHasSavedPassword = false
+  @State private var remoteTesting = false
+  @State private var remoteTestResult: RemoteSyncStatus? = nil
+  @State private var remoteFormError: String? = nil
 
   var body: some View {
     @Bindable var state = d
@@ -1553,6 +1566,170 @@ struct SourcesView: View {
               }
               .buttonStyle(.bordered)
               .controlSize(.regular)
+            }
+          }
+        }
+
+        // 1.5 Remote SSH Read-only Usage Sync
+        SettingsGroupCard(title: "远程机器只读同步 · SSH") {
+          HStack(spacing: 8) {
+            if !d.prefs.remoteHosts.isEmpty {
+              Button {
+                d.syncAllRemotes(manual: true)
+              } label: {
+                Label(
+                  d.remoteSyncing.isEmpty ? "立即同步全部" : "正在同步…",
+                  systemImage: "arrow.triangle.2.circlepath")
+                  .font(.system(size: scaled(12, factor: uiScale), weight: .medium))
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.regular)
+              .disabled(!d.remoteSyncing.isEmpty)
+            }
+            Button {
+              editingRemoteID = nil
+              remoteNameInput = ""
+              remoteTargetInput = ""
+              remoteIntervalInput = 5
+              remoteDefaultAgyInput = ""
+              remoteEnabledInput = true
+              remoteAuthModeInput = .key
+              remotePasswordInput = ""
+              remoteHasSavedPassword = false
+              remoteTesting = false
+              remoteTestResult = nil
+              remoteFormError = nil
+              showRemoteSheet = true
+            } label: {
+              Label("添加远程机器…", systemImage: "plus")
+                .font(.system(size: scaled(12, factor: uiScale), weight: .semibold))
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
+          }
+        } content: {
+          if d.prefs.remoteHosts.isEmpty {
+            SettingsRow(
+              title: "尚未配置远程机器",
+              subtitle: "通过本机免密 SSH 单向只读拉取 WSL / Linux / 远程 Mac 的 Codex 与 AGY 会话日志；绝不拉取登录凭据或密钥，额度仍在本地查询。",
+              led: .inactive,
+              showDivider: false
+            ) {
+              BadgePill(text: "可选", tone: .neutral, compact: true)
+            }
+          } else {
+            ForEach(Array(d.prefs.remoteHosts.enumerated()), id: \.element.id) { idx, host in
+              let isSyncing = d.remoteSyncing.contains(host.id)
+              let status = d.remoteStatuses[host.id]
+              let indicator = remoteHostIndicator(host: host, syncing: isSyncing, status: status)
+              VStack(spacing: 0) {
+                HStack(alignment: .center, spacing: 14) {
+                  VStack(alignment: .leading, spacing: 5) {
+                    ViewThatFits(in: .horizontal) {
+                      HStack(alignment: .center, spacing: 6) {
+                        StatusLED(state: indicator.led, size: 7)
+                        Text(host.name)
+                          .font(.system(size: scaled(13, factor: uiScale), weight: .semibold))
+                          .foregroundStyle(AppTheme.textPrimary)
+                          .lineLimit(1)
+                        BadgePill(
+                          text: "ssh: \(host.sshTarget)",
+                          icon: "server.rack",
+                          tone: .neutral,
+                          compact: true)
+                        BadgePill(text: indicator.badge, tone: indicator.tone, compact: true)
+                        if let defAgy = host.defaultAgyAccount, !defAgy.isEmpty {
+                          BadgePill(text: "AGY 默认: \(defAgy)", tone: .indigo, compact: true)
+                        }
+                      }
+                      VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .center, spacing: 6) {
+                          StatusLED(state: indicator.led, size: 7)
+                          Text(host.name)
+                            .font(.system(size: scaled(13, factor: uiScale), weight: .semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                          BadgePill(text: indicator.badge, tone: indicator.tone, compact: true)
+                        }
+                        HStack(spacing: 6) {
+                          BadgePill(
+                            text: "ssh: \(host.sshTarget)",
+                            icon: "server.rack",
+                            tone: .neutral,
+                            compact: true)
+                          if let defAgy = host.defaultAgyAccount, !defAgy.isEmpty {
+                            BadgePill(text: "AGY 默认: \(defAgy)", tone: .indigo, compact: true)
+                          }
+                        }
+                      }
+                    }
+
+                    Text(indicator.subtitle)
+                      .font(.system(size: scaled(11.5, factor: uiScale)))
+                      .foregroundStyle(AppTheme.textTertiary)
+                      .fixedSize(horizontal: false, vertical: true)
+                  }
+                  .frame(maxWidth: .infinity, alignment: .leading)
+
+                  HStack(spacing: 8) {
+                    if isSyncing {
+                      ProgressView().controlSize(.small)
+                    } else if let syncedAt = status?.syncedAt {
+                      Text(syncedAt.formatted(date: .omitted, time: .shortened))
+                        .font(.system(size: scaled(11.5, factor: uiScale), design: .monospaced))
+                        .foregroundStyle(AppTheme.textSecondary)
+                    }
+                    Button("同步") {
+                      Task { await d.syncRemoteHost(host, manual: true) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!host.enabled || isSyncing)
+
+                    Button("编辑") {
+                      editingRemoteID = host.id
+                      remoteNameInput = host.name
+                      remoteTargetInput = host.sshTarget
+                      remoteIntervalInput = host.intervalMinutes
+                      remoteDefaultAgyInput = host.defaultAgyAccount ?? ""
+                      remoteEnabledInput = host.enabled
+                      remoteAuthModeInput = host.authMode
+                      remotePasswordInput = ""
+                      remoteHasSavedPassword = Vault.hasRemotePassword(hostId: host.id)
+                      remoteTesting = false
+                      remoteTestResult = nil
+                      remoteFormError = nil
+                      showRemoteSheet = true
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Toggle(
+                      "",
+                      isOn: Binding(
+                        get: { host.enabled },
+                        set: { enabled in
+                          var updated = host
+                          updated.enabled = enabled
+                          d.addOrUpdateRemoteHost(updated)
+                        }
+                      )
+                    )
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .accessibilityLabel("启用 \(host.name) 远程同步")
+                  }
+                }
+                .padding(.horizontal, 15)
+                .padding(.vertical, 12)
+
+                if idx < d.prefs.remoteHosts.count - 1 {
+                  Rectangle()
+                    .fill(AppTheme.borderSoft)
+                    .frame(height: 0.75)
+                    .padding(.leading, 15)
+                }
+              }
             }
           }
         }
@@ -2051,6 +2228,233 @@ struct SourcesView: View {
       .frame(width: scaled(440, factor: uiScale))
       .environment(\.uiScaleFactor, uiScale)
     }
+    .sheet(isPresented: $showRemoteSheet) {
+      VStack(alignment: .leading, spacing: 14) {
+        HStack(spacing: 9) {
+          Image(systemName: "server.rack")
+            .font(.system(size: scaled(16, factor: uiScale), weight: .semibold))
+            .foregroundStyle(AppTheme.tealText)
+            .frame(width: scaled(32, factor: uiScale), height: scaled(32, factor: uiScale))
+            .background(AppTheme.tealSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+          VStack(alignment: .leading, spacing: 2) {
+            Text(editingRemoteID == nil ? "添加远程机器（SSH 只读同步）" : "编辑远程机器")
+              .font(.system(size: scaled(15.5, factor: uiScale), weight: .bold))
+            Text("单向增量拉取远端 Codex 与 AGY 会话日志，绝不拉取登录凭据")
+              .font(.system(size: scaled(12, factor: uiScale)))
+              .foregroundStyle(AppTheme.textSecondary)
+          }
+        }
+
+        VStack(alignment: .leading, spacing: 6) {
+          Text("显示名称")
+            .font(.system(size: scaled(12, factor: uiScale), weight: .medium))
+            .foregroundStyle(AppTheme.textSecondary)
+          TextField("例如：Linux 开发机 / 远程 WSL", text: $remoteNameInput)
+            .textFieldStyle(.roundedBorder)
+            .font(.system(size: scaled(13, factor: uiScale)))
+        }
+
+        VStack(alignment: .leading, spacing: 6) {
+          Text("SSH 目标（~/.ssh/config 别名或 user@host）")
+            .font(.system(size: scaled(12, factor: uiScale), weight: .medium))
+            .foregroundStyle(AppTheme.textSecondary)
+          TextField("例如：devbox 或 user@192.0.2.10", text: $remoteTargetInput)
+            .textFieldStyle(.roundedBorder)
+            .font(.system(size: scaled(13, factor: uiScale), design: .monospaced))
+        }
+
+        VStack(alignment: .leading, spacing: 6) {
+          Text("认证方式")
+            .font(.system(size: scaled(12, factor: uiScale), weight: .medium))
+            .foregroundStyle(AppTheme.textSecondary)
+          Picker("认证方式", selection: $remoteAuthModeInput) {
+            ForEach(RemoteAuthMode.allCases) { mode in
+              Text(mode.label).tag(mode)
+            }
+          }
+          .labelsHidden()
+          .pickerStyle(.segmented)
+        }
+
+        if remoteAuthModeInput == .password {
+          VStack(alignment: .leading, spacing: 6) {
+            HStack {
+              Text("SSH 登录密码（仅存入本机钥匙串 Keychain）")
+                .font(.system(size: scaled(12, factor: uiScale), weight: .medium))
+                .foregroundStyle(AppTheme.textSecondary)
+              Spacer()
+              if remoteHasSavedPassword {
+                BadgePill(text: "已存钥匙串", icon: "key.fill", tone: .green, compact: true)
+              }
+            }
+            SecureField(
+              remoteHasSavedPassword ? "留空保持已保存密码不变，输入则更新" : "输入 SSH 密码",
+              text: $remotePasswordInput
+            )
+            .textFieldStyle(.roundedBorder)
+            .font(.system(size: scaled(13, factor: uiScale)))
+          }
+        }
+
+        HStack(spacing: 12) {
+          VStack(alignment: .leading, spacing: 6) {
+            Text("同步间隔")
+              .font(.system(size: scaled(12, factor: uiScale), weight: .medium))
+              .foregroundStyle(AppTheme.textSecondary)
+            Picker("同步间隔", selection: $remoteIntervalInput) {
+              ForEach([2, 5, 10, 15, 30], id: \.self) { m in
+                Text("每 \(m) 分钟").tag(m)
+              }
+            }
+            .labelsHidden()
+            .frame(width: scaled(118, factor: uiScale))
+          }
+
+          VStack(alignment: .leading, spacing: 6) {
+            Text("默认 AGY 账号（可选兜底）")
+              .font(.system(size: scaled(12, factor: uiScale), weight: .medium))
+              .foregroundStyle(AppTheme.textSecondary)
+            TextField("留空按 T3 日志自动推断", text: $remoteDefaultAgyInput)
+              .textFieldStyle(.roundedBorder)
+              .font(.system(size: scaled(13, factor: uiScale)))
+          }
+        }
+
+        Text(
+          remoteAuthModeInput == .password
+            ? "仅单向只读同步 ~/.codex、~/.gemini 与 ~/.t3 下的会话及归属日志。密码仅存于 macOS 钥匙串，通过临时 SSH_ASKPASS 传递并用完即删，仍严格校验 ~/.ssh/known_hosts 主机指纹。"
+            : "仅单向只读同步 ~/.codex、~/.gemini 与 ~/.t3 下的会话及归属日志，使用系统免密 SSH（BatchMode=yes）。远端离线时自动保留本地已统计数据。"
+        )
+        .font(.system(size: scaled(11.5, factor: uiScale)))
+        .foregroundStyle(AppTheme.textTertiary)
+        .fixedSize(horizontal: false, vertical: true)
+
+        if let test = remoteTestResult {
+          HStack(spacing: 7) {
+            StatusLED(state: test.ok ? .ok : (test.offline ? .warn : .error), size: 7)
+            Text(test.message)
+              .font(.system(size: scaled(12, factor: uiScale)))
+              .foregroundStyle(test.ok ? AppTheme.greenText : (test.offline ? AppTheme.amberText : AppTheme.redText))
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 7)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(
+            (test.ok ? AppTheme.greenSoft : (test.offline ? AppTheme.amberSoft : AppTheme.redSoft)),
+            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+
+        if let remoteFormError {
+          Text(remoteFormError)
+            .font(.system(size: scaled(12, factor: uiScale)))
+            .foregroundStyle(AppTheme.redText)
+        }
+
+        HStack {
+          if let editID = editingRemoteID {
+            Button("移除机器", role: .destructive) {
+              d.removeRemoteHost(id: editID)
+              showRemoteSheet = false
+            }
+            .buttonStyle(.bordered)
+          }
+          Button {
+            remoteFormError = nil
+            guard let target = RemoteHostConfig.validTarget(remoteTargetInput) else {
+              remoteFormError = "SSH 目标格式无效（仅支持别名或 user@host，不能含空格或参数）"
+              return
+            }
+            let probeHost = RemoteHostConfig(
+              id: editingRemoteID ?? "probe-temp",
+              name: RemoteHostConfig.validName(remoteNameInput) ?? target,
+              sshTarget: target,
+              enabled: true,
+              intervalMinutes: remoteIntervalInput,
+              defaultAgyAccount: nil,
+              authMode: remoteAuthModeInput)
+            if remoteAuthModeInput == .password && remotePasswordInput.isEmpty && !remoteHasSavedPassword {
+              remoteFormError = "请先输入 SSH 密码再测试连接"
+              return
+            }
+            remoteTesting = true
+            remoteTestResult = nil
+            let pwOverride = remotePasswordInput.isEmpty ? nil : remotePasswordInput
+            Task {
+              let result = await d.testRemoteHost(probeHost, passwordOverride: pwOverride)
+              remoteTesting = false
+              remoteTestResult = result
+            }
+          } label: {
+            if remoteTesting {
+              HStack(spacing: 5) {
+                ProgressView().controlSize(.mini)
+                Text("测试中…")
+              }
+            } else {
+              Text("测试连接")
+            }
+          }
+          .buttonStyle(.bordered)
+          .disabled(remoteTesting)
+
+          Spacer()
+          Button("取消") { showRemoteSheet = false }
+            .keyboardShortcut(.cancelAction)
+          Button(editingRemoteID == nil ? "添加并同步" : "保存") {
+            guard let name = RemoteHostConfig.validName(remoteNameInput) else {
+              remoteFormError = "请输入有效的显示名称（1–48 字，不含控制字符）"
+              return
+            }
+            guard let target = RemoteHostConfig.validTarget(remoteTargetInput) else {
+              remoteFormError = "SSH 目标格式无效（仅支持别名或 user@host，不能含空格或参数）"
+              return
+            }
+            if remoteAuthModeInput == .password && remotePasswordInput.isEmpty && !remoteHasSavedPassword {
+              remoteFormError = "密码认证模式需要输入 SSH 密码"
+              return
+            }
+            let trimmedDefault = remoteDefaultAgyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            var safeDefault: String? = nil
+            if !trimmedDefault.isEmpty {
+              guard let validAlias = LocalConfig.sanitizeAlias(trimmedDefault) else {
+                remoteFormError = "默认 AGY 账号别名不能包含邮箱、凭据或控制字符"
+                return
+              }
+              safeDefault = validAlias
+            }
+            let hostId = editingRemoteID ?? UUID().uuidString
+            if remoteAuthModeInput == .password {
+              if !remotePasswordInput.isEmpty {
+                do {
+                  try Vault.saveRemotePassword(remotePasswordInput, hostId: hostId)
+                } catch {
+                  remoteFormError = "无法将密码写入本机钥匙串，请检查系统钥匙串权限"
+                  return
+                }
+              }
+            } else {
+              Vault.deleteRemotePassword(hostId: hostId)
+            }
+            let config = RemoteHostConfig(
+              id: hostId,
+              name: name,
+              sshTarget: target,
+              enabled: remoteEnabledInput,
+              intervalMinutes: remoteIntervalInput,
+              defaultAgyAccount: safeDefault,
+              authMode: remoteAuthModeInput)
+            d.addOrUpdateRemoteHost(config)
+            showRemoteSheet = false
+          }
+          .buttonStyle(.borderedProminent)
+          .keyboardShortcut(.defaultAction)
+        }
+      }
+      .padding(20)
+      .frame(width: scaled(460, factor: uiScale))
+      .environment(\.uiScaleFactor, uiScale)
+    }
     .sheet(isPresented: $showAddGeminiSheet) {
       VStack(alignment: .leading, spacing: 14) {
         HStack(spacing: 9) {
@@ -2216,6 +2620,34 @@ struct SourcesView: View {
     }
     if let agyErr { return "\(base) · 异常：\(agyErr)" }
     return base
+  }
+
+  private func remoteHostIndicator(
+    host: RemoteHostConfig,
+    syncing: Bool,
+    status: RemoteSyncStatus?
+  ) -> (led: StatusLED.State, badge: String, tone: BadgeTone, subtitle: String) {
+    guard host.enabled else {
+      return (.inactive, "已暂停", .neutral, "同步已关闭；已采集的历史消耗仍保留在本地统计库中")
+    }
+    if syncing {
+      return (.warn, "同步中", .blue, "正在通过 SSH 只读拉取远端会话日志…")
+    }
+    guard let status else {
+      return (.inactive, "等待同步", .neutral, "每 \(host.intervalMinutes) 分钟自动只读同步一次，也可点击右侧立即同步")
+    }
+    if status.ok {
+      return (
+        .ok,
+        status.fileCount > 0 ? "\(status.fileCount) 个文件" : "已连接",
+        .green,
+        "\(status.message) · 每 \(host.intervalMinutes) 分钟增量拉取"
+      )
+    }
+    if status.offline {
+      return (.warn, "离线", .amber, status.message)
+    }
+    return (.error, "同步异常", .red, status.message)
   }
 
   private func t3StatusIndicator(

@@ -279,7 +279,17 @@ struct AnalyticsFilterBar: View {
   }
 
   private var hasActiveFilters: Bool {
-    !d.provider.isEmpty || !d.account.isEmpty || !d.model.isEmpty
+    !d.provider.isEmpty || !d.account.isEmpty || !d.model.isEmpty || !d.hostFilter.isEmpty
+  }
+
+  private var hostOptions: [String] {
+    Array(Set(d.availableHosts).union(d.prefs.remoteHosts.map(\.name))).sorted()
+  }
+
+  private var hostFilterLabel: String {
+    if d.hostFilter.isEmpty { return "全部机器" }
+    if d.hostFilter == Event.localHostFilter { return "仅本机" }
+    return d.hostFilter
   }
 
   var body: some View {
@@ -343,6 +353,90 @@ struct AnalyticsFilterBar: View {
       }
 
       Spacer(minLength: 4)
+
+      // Machine Filter Menu (Shown automatically whenever remote machines exist)
+      if !hostOptions.isEmpty || !d.hostFilter.isEmpty {
+        let hostSelected = !d.hostFilter.isEmpty
+        HStack(spacing: 0) {
+          Menu {
+            Button {
+              d.setHostFilter("")
+            } label: {
+              HStack {
+                Text("全部机器")
+                if d.hostFilter.isEmpty { Image(systemName: "checkmark") }
+              }
+            }
+            Button {
+              d.setHostFilter(Event.localHostFilter)
+            } label: {
+              HStack {
+                Text("仅本机")
+                if d.hostFilter == Event.localHostFilter { Image(systemName: "checkmark") }
+              }
+            }
+            if !hostOptions.isEmpty {
+              Divider()
+              ForEach(hostOptions, id: \.self) { host in
+                Button {
+                  d.setHostFilter(host)
+                } label: {
+                  HStack {
+                    Text(host)
+                    if d.hostFilter == host { Image(systemName: "checkmark") }
+                  }
+                }
+              }
+            }
+          } label: {
+            Label(
+              hostSelected ? hostFilterLabel : (compactBar ? "全部机器" : "来源机器 · 全部"),
+              systemImage: hostSelected && d.hostFilter != Event.localHostFilter
+                ? "server.rack" : "laptopcomputer"
+            )
+            .font(.system(size: scaled(12, factor: uiScale), weight: .semibold))
+            .foregroundStyle(hostSelected ? Color.white : AppTheme.tealText)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.leading, 10)
+            .padding(.trailing, hostSelected ? 6 : 9)
+            .padding(.vertical, 5.5)
+          }
+          .menuStyle(.borderlessButton)
+          .menuIndicator(.visible)
+          .fixedSize()
+
+          if hostSelected {
+            Rectangle()
+              .fill(Color.white.opacity(0.28))
+              .frame(width: 1, height: 14)
+            Button {
+              d.setHostFilter("")
+            } label: {
+              Image(systemName: "xmark")
+                .font(.system(size: scaled(10, factor: uiScale), weight: .bold))
+                .foregroundStyle(Color.white)
+                .frame(width: scaled(24, factor: uiScale), height: scaled(25, factor: uiScale))
+                .plainHitTarget(
+                  cornerRadius: 6,
+                  hoverFill: Color.white.opacity(0.18),
+                  hoverBorder: Color.clear)
+            }
+            .buttonStyle(.plain)
+            .help("清除机器筛选")
+          }
+        }
+        .background(
+          hostSelected ? AppTheme.teal : AppTheme.tealSoft,
+          in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+            .strokeBorder(
+              hostSelected ? AppTheme.teal : AppTheme.teal.opacity(0.38),
+              lineWidth: 1)
+        )
+        .fixedSize(horizontal: true, vertical: false)
+      }
 
       // Prominent Model Filter Button (+ quick clear button when active)
       if !d.availableModels.isEmpty {
@@ -1041,22 +1135,7 @@ private struct RequestsWorkspace: View {
       // Top Filter & Sort Hint Bar
       VStack(alignment: .leading, spacing: 10) {
         AnalyticsFilterBar()
-
-        HStack(spacing: 10) {
-          BadgePill(
-            text: "点详情图标 / 双击 / 右键查看完整记录 · 点时间或账号标记归属",
-            icon: "doc.text.magnifyingglass", tone: .blue)
-          Spacer()
-          HStack(spacing: 5) {
-            Text("排序:")
-              .font(.system(size: scaled(12, factor: uiScale)))
-              .foregroundStyle(AppTheme.textTertiary)
-            sortPill("时间", key: .time)
-            sortPill("输入", key: .input)
-            sortPill("命中率", key: .hitRate)
-            sortPill("耗时", key: .duration)
-          }
-        }
+        requestsControlBar
       }
       .padding(.horizontal, 16)
       .padding(.vertical, 12)
@@ -1207,20 +1286,26 @@ private struct RequestsWorkspace: View {
           }
           .width(min: isLarge ? 60 : 54, ideal: isLarge ? 64 : 58, max: 82)
 
-          TableColumn("状态") { row in
-            Group {
-              if let st = row.event.status {
+          TableColumn("来源 / 状态") { row in
+            HStack(spacing: 4) {
+              if let host = row.event.host, !host.isEmpty {
+                BadgePill(text: host, icon: "server.rack", tone: .teal, compact: true)
+              } else if let st = row.event.status {
                 BadgePill(
                   text: "\(st)",
                   tone: (200..<300).contains(st) ? .green : (st == 429 ? .amber : .red),
                   compact: true)
               } else {
-                BadgePill(text: row.event.source, tone: .neutral, compact: true)
+                BadgePill(
+                  text: row.event.source == "native" ? "本机" : row.event.source,
+                  icon: row.event.source == "native" ? "laptopcomputer" : nil,
+                  tone: .neutral,
+                  compact: true)
               }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
           }
-          .width(min: isLarge ? 48 : 44, ideal: isLarge ? 52 : 48, max: 72)
+          .width(min: isLarge ? 76 : 66, ideal: isLarge ? 88 : 78, max: 124)
 
           TableColumn("估算费用") { row in
             Text(row.feeText)
@@ -1355,6 +1440,24 @@ private struct RequestsWorkspace: View {
     .sheet(item: $detailEvent) { event in
       RequestDetailSheet(event: event)
         .environment(\.uiScaleFactor, uiScale)
+    }
+  }
+
+  private var requestsControlBar: some View {
+    HStack(spacing: 10) {
+      BadgePill(
+        text: "点详情图标 / 双击 / 右键查看完整记录 · 点时间或账号标记归属",
+        icon: "doc.text.magnifyingglass", tone: .blue)
+      Spacer()
+      HStack(spacing: 5) {
+        Text("排序:")
+          .font(.system(size: scaled(12, factor: uiScale)))
+          .foregroundStyle(AppTheme.textTertiary)
+        sortPill("时间", key: .time)
+        sortPill("输入", key: .input)
+        sortPill("命中率", key: .hitRate)
+        sortPill("耗时", key: .duration)
+      }
     }
   }
 
@@ -1652,6 +1755,7 @@ struct RequestDetailSheet: View {
                 mono: true,
                 copyLabel: event.session.isEmpty ? nil : "会话 ID")
               metaRow("账号归属", value: currentAccountLabel, highlight: currentAccountLabel != "未归属")
+              metaRow("来源机器", value: event.host ?? "本机", highlight: !(event.host ?? "").isEmpty)
               metaRow("HTTP 状态", value: event.status.map { "\($0)" } ?? "—", mono: true)
               metaRow("数据来源", value: event.source, mono: true, showDivider: false)
             }
