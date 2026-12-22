@@ -1,3 +1,4 @@
+import { queryT3Accounts } from "./t3-agy-quota.mjs";
 import { execFile } from "node:child_process";
 import { readJsonSnapshot, writeJsonSnapshot } from "../cache.mjs";
 import { normalizeAgyUsageJson } from "../normalize.mjs";
@@ -43,7 +44,8 @@ export class AntigravityQuotaSource {
     this.refreshMs = config.quotaRefreshMs;
     this.timeoutMs = config.agyTimeoutMs;
     this.agyBin = config.agyBin;
-    this.snapshot = this.#loadSnapshot();
+    this.snapshot = config.t3AgyLive ? null : this.#loadSnapshot();
+    this.controller = new AbortController();
     this.lastError = null;
     this.inFlight = null;
     this.timer = null;
@@ -123,6 +125,20 @@ export class AntigravityQuotaSource {
     if (this.inFlight) return this.inFlight;
     this.inFlight = (async () => {
       try {
+        if (this.config.t3AgyLive) {
+          const results = await queryT3Accounts(this.config, this.controller.signal);
+          if (results) {
+            const good = results.filter((r) => r.groups?.length);
+            this.snapshot = {
+              observedAt: new Date().toISOString(), t3: results,
+              groups: good.find((r) => r.id === this.accounts?.getActiveAccountId())?.groups ?? [],
+            };
+            this.lastError = good.length === results.length ? null : "部分 T3 账号未能刷新";
+            return { ok: !this.lastError, snapshot: this.snapshot, error: this.lastError };
+          }
+          if (this.snapshot?.t3) this.snapshot = null;
+        }
+        this.controller.signal.throwIfAborted();
         const raw = await this.#runAgy();
         const snapshot = normalizeAgyUsageJson(raw, Date.now());
         snapshot.accountId = this.#currentAccountId(snapshot) || null;
@@ -144,6 +160,13 @@ export class AntigravityQuotaSource {
   getSnapshot({ now = Date.now(), triggerRefresh = false } = {}) {
     const observedMs = parseIsoMs(this.snapshot?.observedAt);
     const ageMs = observedMs === null ? Infinity : Math.max(0, now - observedMs);
+    if (this.snapshot?.t3) {
+      if (triggerRefresh && ageMs >= this.refreshMs && !this.inFlight) void this.refresh();
+      return {
+        ...this.snapshot, status: this.snapshot.t3.some((r) => r.groups?.length) ? "ok" : "unavailable",
+        stale: ageMs > this.refreshMs * 2, refreshing: Boolean(this.inFlight), message: this.lastError,
+      };
+    }
     const currentAccountId = this.accounts?.hasConfiguredAccounts
       ? (this.#inferAccountId(this.snapshot, now) || this.accounts.getActiveAccountId(now))
       : null;
@@ -214,6 +237,7 @@ export class AntigravityQuotaSource {
   }
 
   warm() {
+    if (this.snapshot?.t3) { this.getSnapshot({ triggerRefresh: true }); return; }
     const observedMs = parseIsoMs(this.snapshot?.observedAt);
     const ageMs = observedMs === null ? Infinity : Math.max(0, Date.now() - observedMs);
     const currentAccountId = this.accounts?.hasConfiguredAccounts
@@ -236,6 +260,7 @@ export class AntigravityQuotaSource {
   }
 
   stop() {
+    this.controller.abort();
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;

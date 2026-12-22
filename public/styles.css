@@ -94,7 +94,7 @@ button:focus-visible,select:focus-visible{outline:2px solid var(--blue);outline-
 .quota-card[data-quota="antigravity"]::before{background:linear-gradient(90deg,var(--purple),transparent 75%)}
 .quota-card[data-quota="gemini-web"]::before{background:linear-gradient(90deg,var(--cyan),transparent 75%)}
 .quota-head{display:flex;align-items:center;justify-content:space-between;gap:10px;row-gap:6px;flex-wrap:nowrap;min-height:22px}
-.quota-title{display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 auto}
+.quota-title{display:flex;align-items:center;gap:4px 8px;flex-wrap:wrap;min-width:0;flex:1 1 auto}
 .quota-title h3{font-size:14px;font-weight:600;white-space:nowrap}
 .quota-mark{width:8px;height:8px;border-radius:50%;flex:none}
 .quota-mark.codex{background:var(--blue)}

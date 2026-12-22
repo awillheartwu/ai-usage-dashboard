@@ -118,9 +118,11 @@ export class AntigravityAccounts {
     this.systemTokenFile = config.antigravitySystemTokenFile || null;
     this.emailHashToAccountId = new Map();
     for (const account of this.accounts) {
-      if (account.emailHash && !this.emailHashToAccountId.has(account.emailHash)) {
-        this.emailHashToAccountId.set(account.emailHash, account.id);
-      }
+      if (!account.emailHash) continue;
+      this.emailHashToAccountId.set(
+        account.emailHash,
+        this.emailHashToAccountId.has(account.emailHash) ? null : account.id,
+      );
     }
   }
 
@@ -153,18 +155,13 @@ export class AntigravityAccounts {
     );
   }
 
-  #accountIdForEmail(value) {
-    const hash = emailHash(value);
-    return hash ? this.emailHashToAccountId.get(hash) || null : null;
-  }
-
-  #accountIdFromIdentityFile(filePath) {
+  #identityFromFile(filePath) {
     if (!filePath) return null;
     const parsed = readJsonFile(filePath);
     if (!parsed || typeof parsed !== "object") return null;
     for (const key of ["id_token_email", "email"]) {
-      const accountId = this.#accountIdForEmail(parsed[key]);
-      if (accountId) return accountId;
+      const hash = emailHash(parsed[key]);
+      if (hash) return hash;
     }
     return null;
   }
@@ -213,33 +210,33 @@ export class AntigravityAccounts {
     for (const file of files) {
       const filePath = path.join(logDir, file);
       let text;
-      let mtimeMs;
       try {
+        if (fs.statSync(filePath).size >= 16 * 1024 * 1024) continue;
         text = fs.readFileSync(filePath, "utf8");
-        mtimeMs = fs.statSync(filePath).mtimeMs;
       } catch {
         continue;
       }
-      let accountId = null;
+      const identities = new Set();
       for (const line of text.split(/\r?\n/)) {
         const email = authEmailFromLine(line);
-        if (!email) continue;
-        const matched = this.#accountIdForEmail(email);
-        if (matched) accountId = matched;
+        const hash = email ? emailHash(email) : null;
+        if (hash) identities.add(hash);
       }
-      if (!accountId) continue;
+      if (identities.size === 0) continue;
       const seen = new Set();
       for (const match of text.matchAll(UUID_PATTERN)) {
         const id = match[0].toLowerCase();
         if (!conversationIds.has(id) || seen.has(id)) continue;
         seen.add(id);
-        const previous = attribution.get(id);
-        if (!previous || mtimeMs >= previous.mtimeMs) {
-          attribution.set(id, { accountId, mtimeMs });
+        let entry = attribution.get(id);
+        if (!entry) {
+          entry = new Set();
+          attribution.set(id, entry);
         }
+        for (const hash of identities) entry.add(hash);
       }
     }
-    return new Map([...attribution.entries()].map(([id, entry]) => [id, entry.accountId]));
+    return attribution;
   }
 
   #readCcSwitchAccounts() {
@@ -363,22 +360,43 @@ export class AntigravityAccounts {
     const map = new Map();
     const staticAccountByProfile = new Map();
     for (const account of state.accounts) {
-      if (account.t3ProviderId) {
-        staticAccountByProfile.set(profileHash(account.t3ProviderId), account.id);
-      }
+      if (!account.t3ProviderId) continue;
+      const key = profileHash(account.t3ProviderId);
+      staticAccountByProfile.set(
+        key,
+        staticAccountByProfile.has(key) ? null : account.id,
+      );
     }
-    const systemTokenAccountId = this.#accountIdFromIdentityFile(this.systemTokenFile);
+    const useEmailIdentities = this.emailHashToAccountId.size > 0;
+    const systemTokenIdentity = useEmailIdentities
+      ? this.#identityFromFile(this.systemTokenFile)
+      : null;
+    const t3Found = new Map();
     for (const profile of this.#listT3Profiles()) {
       const logAttribution = this.#readT3LogAttribution(profile.logDir, profile.conversationIds);
-      const profileTokenAccountId = this.#accountIdFromIdentityFile(profile.tokenFile);
-      const staticAccountId = staticAccountByProfile.get(profile.hash) || null;
+      const profileTokenIdentity = useEmailIdentities
+        ? this.#identityFromFile(profile.tokenFile)
+        : null;
+      const fallbackIdentity = profileTokenIdentity
+        || systemTokenIdentity
+        || `profile:${profile.hash}`;
       for (const id of profile.conversationIds) {
-        const accountId = logAttribution.get(id)
-          || profileTokenAccountId
-          || systemTokenAccountId
-          || staticAccountId;
-        if (accountId) map.set(id, accountId);
+        const identities = logAttribution.get(id) ?? [fallbackIdentity];
+        let set = t3Found.get(id);
+        if (!set) {
+          set = new Set();
+          t3Found.set(id, set);
+        }
+        for (const identity of identities) set.add(identity);
       }
+    }
+    for (const [id, identities] of t3Found) {
+      if (identities.size !== 1) continue;
+      const [identity] = identities;
+      const accountId = identity.startsWith("profile:")
+        ? staticAccountByProfile.get(identity.slice("profile:".length)) || null
+        : this.emailHashToAccountId.get(identity) || null;
+      if (accountId) map.set(id, accountId);
     }
 
     const nativeDirs = [
@@ -495,7 +513,7 @@ export class AntigravityAccounts {
 
   buildQuotaView(liveSnapshot, now = Date.now(), managerSnapshot = null) {
     if (!this.hasConfiguredAccounts) return null;
-    const resolvedLiveAccountId = this.resolveLiveAccountId(liveSnapshot, now, managerSnapshot);
+    const resolvedLiveAccountId = liveSnapshot?.t3 ? null : this.resolveLiveAccountId(liveSnapshot, now, managerSnapshot);
     const liveAccountId = resolvedLiveAccountId
       || this.getActiveAccountId(now)
       || (this.byId.has(liveSnapshot?.accountId) ? liveSnapshot.accountId : null);
@@ -507,7 +525,15 @@ export class AntigravityAccounts {
       const managerView = managerSnapshot?.accounts?.[account.id] || null;
       const candidates = [];
 
-      if (isLiveAccount && liveHasGroups) {
+      const t3 = liveSnapshot?.t3?.find((item) => item.id === account.id);
+      if (t3?.groups?.length) {
+        return {
+          id: account.id, label: account.label, active, status: liveSnapshot.stale ? "stale" : "ok",
+          source: "t3", cached: false, observedAt: t3.observedAt, stale: liveSnapshot.stale,
+          refreshing: liveSnapshot.refreshing, groups: t3.groups, message: null,
+        };
+      }
+      if (!liveSnapshot?.t3 && isLiveAccount && liveHasGroups) {
         candidates.push({
           id: account.id,
           label: account.label,
@@ -571,7 +597,7 @@ export class AntigravityAccounts {
           return best;
         });
         const { _observedMs, _priority, ...view } = chosen;
-        return view;
+        return t3?.message ? { ...view, message: t3.message } : view;
       }
 
       const refreshing = active && Boolean(liveSnapshot?.refreshing || liveSnapshot?.status === "refreshing");
@@ -586,13 +612,13 @@ export class AntigravityAccounts {
         stale: false,
         refreshing,
         groups: [],
-        message: account.requiresReauth
+        message: t3?.message || (account.requiresReauth
           ? "登录凭据已失效，请重新登录"
           : (refreshing
             ? "正在通过 agy 查询额度…"
             : (active && liveSnapshot?.message
               ? liveSnapshot.message
-              : (managerView?.message || "切换到此账号并刷新后可获得额度"))),
+              : (managerView?.message || "切换到此账号并刷新后可获得额度")))),
       };
     });
     const activeView = accountViews.find((account) => account.active) || accountViews[0] || null;

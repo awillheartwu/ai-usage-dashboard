@@ -328,6 +328,13 @@ function renderAntigravityAccountCard(account, quota, nowMs) {
   const q = quota || {};
   const badges = [];
   if (account.active) badges.push('<span class="badge live">当前</span>');
+  if (account.source === 't3') {
+    badges.push(account.stale
+      ? '<span class="badge warn" title="T3 实时额度观测时间较早，等待下次刷新">T3 较旧</span>'
+      : '<span class="badge live" title="按配置身份临时复制 T3 登录文件，通过官方 agy CLI 查询的实时额度">T3 实时</span>');
+  } else if (account.message?.startsWith('T3 ')) {
+    badges.push('<span class="badge warn" title="' + esc(account.message) + '">T3 刷新失败</span>');
+  }
   if (account.source === 'manager') {
     badges.push('<span class="badge" title="来自 Antigravity Manager 的定时额度快照">AM</span>');
   }
@@ -350,6 +357,9 @@ function renderAntigravityAccountCard(account, quota, nowMs) {
   const groups = Array.isArray(account.groups) ? account.groups : [];
   if (groups.length) {
     html += renderGroupsBody(groups, nowMs);
+    if (account.message?.startsWith('T3 ')) {
+      html += '<div class="quota-note">' + esc(account.message) + '</div>';
+    }
   } else {
     const message = account.message || (refreshing ? '正在通过 agy 查询额度…' : '暂无额度数据');
     html += '<div class="quota-empty">' + esc(message) + '</div>';

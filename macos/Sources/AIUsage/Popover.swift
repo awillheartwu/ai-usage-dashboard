@@ -281,7 +281,6 @@ struct Popover: View {
   @Environment(\.openWindow) var open
   @Binding var tab: PopoverTab
   @State private var measuredHeight: CGFloat = 540
-  @State private var spinRefresh = false
 
   enum PopoverTab: Int, CaseIterable, Identifiable {
     case quota = 0
@@ -307,7 +306,8 @@ struct Popover: View {
   }
 
   private var isRefreshing: Bool {
-    d.scanning || !d.active.isEmpty
+    // Local history scans run independently of provider quota queries.
+    !d.active.isEmpty
   }
 
   private func openMain(_ section: SectionID) {
@@ -349,18 +349,13 @@ struct Popover: View {
           Image(systemName: "arrow.clockwise")
             .font(.system(size: scaled(12.5, factor: uiScale), weight: .medium))
             .foregroundStyle(isRefreshing ? AppTheme.accent : AppTheme.textSecondary)
-            .rotationEffect(.degrees(spinRefresh ? 360 : 0))
-            .animation(
-              isRefreshing
-                ? .linear(duration: 0.9).repeatForever(autoreverses: false)
-                : .default,
-              value: spinRefresh
-            )
             .frame(width: scaled(26, factor: uiScale), height: scaled(26, factor: uiScale))
             .plainHitTarget(cornerRadius: 6)
         }
         .buttonStyle(.plain)
-        .help("手动刷新所有额度")
+        .accessibilityLabel("手动刷新所有额度")
+        .accessibilityValue(isRefreshing ? "正在刷新" : "空闲")
+        .help(isRefreshing ? "正在刷新额度…" : "手动刷新所有额度")
 
         Button {
           openMain(.settings)
@@ -501,13 +496,9 @@ struct Popover: View {
     .preferredColorScheme(AppTheme.colorScheme(for: d.prefs.appearance))
     .onAppear {
       d.setPopoverOpen(true)
-      spinRefresh = isRefreshing
     }
     .onDisappear {
       d.setPopoverOpen(false)
-    }
-    .onChange(of: isRefreshing) { _, newValue in
-      spinRefresh = newValue
     }
   }
 

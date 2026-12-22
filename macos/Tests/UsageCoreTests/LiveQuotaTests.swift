@@ -525,3 +525,44 @@ private actor LiveQuotaTestRequestRecorder {
   #expect(secretError == .network("deepseek"))
   #expect(secretError?.localizedDescription.contains("secret-key-detail") == false)
 }
+
+@Test func t3QuotaIsolatesProfilesRejectsWrongLoginAndCleansUp() async throws {
+  let base = try liveQuotaTestDirectory().resolvingSymlinksInPath()
+  defer { try? FileManager.default.removeItem(at: base) }
+  let trace = base.appendingPathComponent("runs")
+  var config = LocalConfig(url: nil)
+  var files = [URL]()
+  for name in ["first", "second"] {
+    let email = name + "@example.org"
+    config.accounts.append(.init(id: name, label: name, managerHash: nil, ccHash: nil,
+      provider: nil, hash: LocalConfig.digest(email)))
+    let dir = base.appendingPathComponent(".t3/userdata/providers/antigravity/" + LocalConfig.digest(name) + "/antigravity-acp")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let file = dir.appendingPathComponent("antigravity-oauth-token")
+    try JSONSerialization.data(withJSONObject: ["id_token_email": email]).write(to: file)
+    files.append(file)
+  }
+  let script = try liveQuotaWriteScript("""
+    set -eu
+    test "$1" = --log-file && test "$3" = usage && test "$4" = --json
+    echo "$HOME" >> \(liveQuotaShellQuote(trace.path))
+    token="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+    test "$(stat -f '%Lp' "$token")" = 600
+    if grep -q first "$token"; then login=first; pct=0.75; else login=second; pct=0.25; fi
+    if [ -f \(liveQuotaShellQuote(trace.path + ".switch")) ]; then login=first; fi
+    echo refreshed > "$token"
+    echo "applyAuthResult: email=$login@example.org, authMethod=test" > "$2"
+    echo '{"command":{"data":{"groups":[{"name":"Gemini","buckets":[{"window":"5h","remaining_fraction":'"${pct}"'}]}]}}}'
+    """, in: base, name: "agy")
+  let both = try await T3AgyQuota.query(home: base, config: config, executable: script)
+  #expect(both.quotas.map(\.id) == ["agy-first", "agy-second"])
+  #expect(both.quotas.map { $0.buckets.first?.remaining } == [75, 25])
+  try Data().write(to: URL(fileURLWithPath: trace.path + ".switch"))
+  let partial = try await T3AgyQuota.query(home: base, config: config, executable: script)
+  #expect(partial.failed == ["second"])
+  #expect(partial.quotas.map(\.id) == ["agy-first"])
+  let paths = try String(contentsOf: trace, encoding: .utf8).split(separator: "\n")
+  #expect(Set(paths).count == 4)
+  for path in paths { #expect(!FileManager.default.fileExists(atPath: String(path))) }
+  for (file, account) in zip(files, config.accounts) { #expect(LocalConfig.identity(file) == account.hash) }
+}

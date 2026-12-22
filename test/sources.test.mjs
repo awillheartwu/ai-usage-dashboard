@@ -538,7 +538,9 @@ test("AntigravityAccounts attributes T3 sessions by login logs and token identit
     const sLog = "11111111-1111-4111-8111-111111111111";
     const sProfileToken = "22222222-2222-4222-8222-222222222222";
     const sSharedToken = "33333333-3333-4333-8333-333333333333";
+    const sConflict = "44444444-4444-4444-8444-444444444444";
     fs.writeFileSync(path.join(profileMain, "conversations", sLog + ".db"), "");
+    fs.writeFileSync(path.join(profileMain, "conversations", sConflict + ".db"), "");
     fs.writeFileSync(path.join(profileAlt, "conversations", sProfileToken + ".db"), "");
     fs.writeFileSync(path.join(profileShared, "conversations", sSharedToken + ".db"), "");
     fs.writeFileSync(path.join(profileMain, "log", "acp-server-1.log"), [
@@ -546,6 +548,11 @@ test("AntigravityAccounts attributes T3 sessions by login logs and token identit
       "I1219 03:06:26.000002 1 server.go:1] prompt text mentioned main.user@example.com without auth marker",
       "I1219 03:06:26.000003 1 updates.go:909] Advertising 21 slash commands for session " + sLog,
       "I1219 03:06:26.000004 1 server.go:2274] Sending user message to conversation " + sLog + " (items=2)",
+      "I1219 03:06:26.000005 1 server.go:2274] Sending user message to conversation " + sConflict + " (items=1)",
+    ].join("\n"));
+    fs.writeFileSync(path.join(profileMain, "log", "acp-server-2.log"), [
+      "I1219 04:00:00.000001 1 server_oauth.go:385] applyAuthResult: email=main.user@example.com, authMethod=consumer, quotaProject=",
+      "I1219 04:00:00.000002 1 server.go:2274] Sending user message to conversation " + sConflict + " (items=1)",
     ].join("\n"));
     fs.writeFileSync(path.join(profileAlt, "antigravity-oauth-token"), JSON.stringify({
       token: { access_token: "secret-access-token", refresh_token: "secret-refresh-token" },
@@ -589,6 +596,7 @@ test("AntigravityAccounts attributes T3 sessions by login logs and token identit
     assert.equal(map.get(sLog), "alt");
     assert.equal(map.get(sProfileToken), "main");
     assert.equal(map.get(sSharedToken), "alt");
+    assert.equal(map.has(sConflict), false);
     const serialized = JSON.stringify([...map.entries()]);
     assert.equal(serialized.includes("example.com"), false);
     assert.equal(serialized.includes("secret-"), false);

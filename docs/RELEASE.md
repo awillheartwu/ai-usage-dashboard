@@ -1,11 +1,13 @@
-## AI Usage Dashboard 1.0.0
+## AI Usage Dashboard 1.1.0
 
 在 Mac 上通过菜单栏和三种尺寸的桌面小组件查看额度、余额与重置时间。主窗口按供应商和模型展示用量趋势、缓存命中率和估算费用。
+
+新增可选的 T3 多账号实时额度。两端默认关闭，开启后使用临时登录副本调用官方 agy，可能触发续期。请先阅读仓库隐私说明。
 
 ### 下载与安装
 
 - 适用于 Apple Silicon 和 macOS 15 或更高版本，无需 Node.js。
-- 下载 `AIUsage-1.0.0-macOS-arm64.dmg` 和 `SHA256SUMS`，在下载目录运行 `shasum -a 256 -c SHA256SUMS` 核对完整性。
+- 下载 `AIUsage-1.1.0-macOS-arm64.dmg` 和 `SHA256SUMS`，在下载目录运行 `shasum -a 256 -c SHA256SUMS` 核对完整性。
 - 退出旧版，将应用拖入“应用程序”，推出镜像后打开。右键桌面选择“编辑小组件”，搜索 AI Usage。
 - 本版本使用临时签名，未经 Apple 公证。系统可能拦截下载的应用。请核对来源，也可按仓库说明自行编译。
 

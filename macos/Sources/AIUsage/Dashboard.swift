@@ -56,6 +56,7 @@ struct Preferences: Codable {
   var seededConfig: String?
   var appearance: String = "system"
   var uiScale: UIScale = .standard
+  var t3AgyLive = false
   var enableThirdPartyFallback: Bool = true
   var autoSupplementHistory: Bool = false
   var displayCurrency: DisplayCurrency = .usd
@@ -73,7 +74,7 @@ struct Preferences: Codable {
     case sources, selected, window, menuMode, used, alerts, threshold, slots, folders, managers,
       prices, cachedWeb, mapping, bindings, menuProviders, menuDisplayMode, geminiMode,
       geminiChromeProfile, autoDiscoverConfig, showQuotaRail, activeAgyAccount, customConfigPath,
-      pageSize, appearance, seededConfig, uiScale, enableThirdPartyFallback, autoSupplementHistory,
+      pageSize, appearance, seededConfig, uiScale, t3AgyLive, enableThirdPartyFallback, autoSupplementHistory,
       displayCurrency, manualUsdToCnyRate, autoSyncPricingAndFX, retentionDays,
       popoverShowAllAgyAccounts, codexIntervalMinutes, agyIntervalMinutes, deepseekIntervalMinutes,
       geminiWebIntervalMinutes, showAllPricingModels
@@ -114,6 +115,7 @@ struct Preferences: Codable {
     seededConfig = try c.decodeIfPresent(String.self, forKey: .seededConfig)
     appearance = try c.decodeIfPresent(String.self, forKey: .appearance) ?? "system"
     uiScale = try c.decodeIfPresent(UIScale.self, forKey: .uiScale) ?? .standard
+    t3AgyLive = try c.decodeIfPresent(Bool.self, forKey: .t3AgyLive) ?? false
     enableThirdPartyFallback =
       try c.decodeIfPresent(Bool.self, forKey: .enableThirdPartyFallback) ?? true
     autoSupplementHistory =
@@ -168,6 +170,11 @@ enum SectionID: String, CaseIterable, Identifiable {
     didSet {
       let fallbackChanged = oldValue.enableThirdPartyFallback != prefs.enableThirdPartyFallback
       let supplementChanged = oldValue.autoSupplementHistory != prefs.autoSupplementHistory
+      let t3Changed = oldValue.t3AgyLive != prefs.t3AgyLive
+      if t3Changed || fallbackChanged || oldValue.sources.contains("agy") != prefs.sources.contains("agy") {
+        resetT3()
+        if t3Changed && started { Task { await save(); refresh(manual: false) } }
+      }
       if fallbackChanged {
         poolTask?.cancel()
         poolTask = nil
@@ -307,6 +314,22 @@ enum SectionID: String, CaseIterable, Identifiable {
   private var watching = FileWatcher()
   private var debounce: Task<Void, Never>?
   private var started = false
+  enum T3Status {
+    case waiting, unmatched, ready, partial([String]), failed([String])
+  }
+  var t3Status: T3Status = .waiting
+  @ObservationIgnored private var agyTask: Task<Void, Never>?
+  private func resetT3() {
+    agyTask?.cancel()
+    agyTask = nil
+    attempts["agy"] = nil
+    active.remove("agy")
+    blocked.remove("agy")
+    errors["agy"] = nil
+    failures["agy"] = nil
+    t3Status = .waiting
+    quotas.removeAll { $0.sourceTag == T3AgyQuota.tag }
+  }
   private var failures = [String: Int]()
   private var blocked = Set<String>()
   private var revision = 0
@@ -326,8 +349,12 @@ enum SectionID: String, CaseIterable, Identifiable {
   @ObservationIgnored private var poolTask: Task<OpenCodexFallback?, Never>?
   @ObservationIgnored private var historyStamps = [URL: [FileStamp]]()
 
+  nonisolated private static func isLiveAGY(_ q: Quota) -> Bool {
+    isAGY(q) && (q.id == "agy" || q.sourceTag == "实时 CLI" || q.sourceTag == T3AgyQuota.tag)
+  }
+
   nonisolated private static func isFallback(_ q: Quota) -> Bool {
-    q.sourceTag == OpenCodexFallback.tag || (isAGY(q) && q.id != "agy" && q.sourceTag != "实时 CLI")
+    q.sourceTag == OpenCodexFallback.tag || (isAGY(q) && !isLiveAGY(q))
   }
 
   private var geminiScopePrefix: String {
@@ -405,7 +432,7 @@ enum SectionID: String, CaseIterable, Identifiable {
   var dataSourceHealthCount: (healthy: Int, total: Int) {
     let ids = enabled
     let hasLiveAGY = visible.contains {
-      Self.isAGY($0) && ($0.sourceTag == "实时 CLI" || $0.id == "agy")
+      Self.isLiveAGY($0)
     }
     let missingEnabled = ids.filter { id in
       if id == "agy" { return !hasLiveAGY }
@@ -475,7 +502,7 @@ enum SectionID: String, CaseIterable, Identifiable {
       if cacheGeneration == gen {
         let liveScope = geminiScopePrefix
         quotas = loaded.filter { q in
-          if Self.isFallback(q) { return false }
+          if Self.isFallback(q) || q.sourceTag == T3AgyQuota.tag { return false }
           if q.id.hasPrefix("manager-") || q.id.hasPrefix("cache-") { return false }
           if q.id.hasPrefix("web-") {
             return q.accountId?.hasPrefix(liveScope) == true
@@ -559,7 +586,7 @@ enum SectionID: String, CaseIterable, Identifiable {
       let gen = cacheGeneration
       let expectedScope = geminiScopePrefix
       attempts[id] = attempt
-      Task {
+      let task = Task {
         defer { if attempts[id] == attempt { active.remove(id) } }
         guard attempts[id] == attempt, cacheGeneration == gen else { return }
         do {
@@ -571,6 +598,7 @@ enum SectionID: String, CaseIterable, Identifiable {
               q = cached
             }
           case "agy":
+            if prefs.t3AgyLive, try await refreshT3(attempt: attempt, generation: gen) { return }
             q = try await LiveQuota.agy()
             q.sourceTag = "实时 CLI"
             if let config { q = config.identify(q, snapshots: snapshots, home: home) }
@@ -625,13 +653,8 @@ enum SectionID: String, CaseIterable, Identifiable {
           let previous = quotas.first { $0.id == q.id }
           var updated = quotas.filter { $0.id != q.id && $0.id != id }
           if id == "agy" {
-            // Only the current active CLI login may carry "实时 CLI"; other accounts downgrade to snapshots.
             updated.removeAll(where: Self.isAGY)
-            if let config {
-              updated += config.merged([q] + snapshots)
-            } else {
-              updated += [q] + snapshots
-            }
+            updated += mergedAGY([q])
           } else {
             updated.append(q)
           }
@@ -675,7 +698,50 @@ enum SectionID: String, CaseIterable, Identifiable {
             ? "网络请求失败，请检查连接" : (error as? LocalizedError)?.errorDescription ?? "查询失败，请检查登录状态和网络"
         }
       }
+      if id == "agy" { agyTask = task }
     }
+  }
+  // Return false only when no configured T3 identity is available for this refresh.
+  private func refreshT3(attempt: Date, generation: UInt64) async throws -> Bool {
+    let id = "agy"
+    var batch = T3AgyQuota.Result()
+    if let config { batch = try await T3AgyQuota.query(home: home, config: config) }
+    guard attempts[id] == attempt, cacheGeneration == generation else { return true }
+    if batch.quotas.isEmpty && batch.failed.isEmpty {
+      t3Status = .unmatched
+      if quotas.contains(where: { $0.sourceTag == T3AgyQuota.tag }) {
+        quotas = quotas.filter { !Self.isAGY($0) } + mergedAGY([])
+        await save()
+      }
+      return attempts[id] != attempt || cacheGeneration != generation
+    }
+    var values = batch.quotas
+    if let store { values = try await store.observeBatch(values) }
+    guard attempts[id] == attempt, cacheGeneration == generation else { return true }
+    let previous = quotas
+    quotas = quotas.filter { !Self.isAGY($0) } + mergedAGY(values)
+    if batch.failed.isEmpty {
+      t3Status = .ready
+    } else {
+      t3Status = values.isEmpty ? .failed(batch.failed) : .partial(batch.failed)
+    }
+    errors[id] = values.isEmpty ? "T3 实时查询失败，请检查 T3 登录状态和账号身份配置" : nil
+    failures[id] = values.isEmpty ? (failures[id] ?? 0) + 1 : 0
+    blocked.remove(id)
+    ensureSelection()
+    await save()
+    if prefs.alerts {
+      for value in values where attempts[id] == attempt {
+        await Alerts.send(value, previous: previous.first { $0.id == value.id }, threshold: prefs.threshold)
+      }
+    }
+    return true
+  }
+
+  private func mergedAGY(_ live: [Quota]) -> [Quota] {
+    let verified = Set(live.filter { $0.sourceTag == T3AgyQuota.tag }.map(\.id))
+    let all = live + snapshots.filter { !verified.contains($0.id) }
+    return config?.merged(all) ?? all
   }
   func save() async {
     do { try await store?.persist(visible) } catch { scanError = "额度快照保存失败" }
@@ -798,8 +864,8 @@ enum SectionID: String, CaseIterable, Identifiable {
         webSnapshots = scanned.filter { cacheIDs.contains($0.id) }
       }
       guard cacheGeneration == gen else { return }
-      let live = quotas.filter { Self.isAGY($0) && ($0.sourceTag == "实时 CLI" || $0.id == "agy") }
-      let group = config?.merged(live + snapshots) ?? live + snapshots
+      let live = quotas.filter { Self.isLiveAGY($0) }
+      let group = mergedAGY(live)
       let next =
         quotas.filter { !Self.isAGY($0) && !$0.id.hasPrefix("cache-") } + group + webSnapshots
       let changed = next != quotas
@@ -1307,6 +1373,7 @@ enum SectionID: String, CaseIterable, Identifiable {
   }
 
   func clearLocalCache() async {
+    resetT3()
     cacheGeneration &+= 1
     poolTask?.cancel()
     poolTask = nil
@@ -1334,8 +1401,10 @@ enum SectionID: String, CaseIterable, Identifiable {
   }
 
   func redetectLocalConfig() async {
+    if prefs.t3AgyLive { resetT3() }
     discover()
     await scan(force: true)
+    if prefs.t3AgyLive { refresh(manual: false) }
   }
 
   func setSource(_ id: String, enabled isOn: Bool) {

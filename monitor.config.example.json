@@ -2,6 +2,7 @@
   "host": "127.0.0.1",
   "port": 8610,
   "allowedHosts": [],
+  "t3AgyLive": false,
   "antigravityAccounts": [],
   "geminiWebAccounts": [],
   "geminiWebCookieSource": "chrome",

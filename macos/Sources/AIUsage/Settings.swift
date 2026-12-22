@@ -1611,24 +1611,38 @@ struct SourcesView: View {
           }
 
           // 2.2 Antigravity
+          let agyEnabled = d.prefs.sources.contains("agy")
           let agyList = d.agyAccountQuotas
           let agyErr = d.errors["agy"]
           let agyLoading = d.active.contains("agy")
+          let t3Count = agyList.filter { $0.sourceTag == T3AgyQuota.tag }.count
+          let t3Indicator = t3StatusIndicator(
+            enabled: d.prefs.t3AgyLive,
+            agyEnabled: agyEnabled,
+            loading: agyLoading,
+            status: d.t3Status,
+            error: agyErr,
+            liveCount: t3Count
+          )
           sourceAccountRow(
             title: "Antigravity",
-            subtitle: {
-              let base: String
-              if agyList.count > 1 {
-                base = "已自动接入 \(agyList.count) 个账号，无需重复添加；如需额外小号可点右侧添加"
-              } else if agyList.count == 1 {
-                base = "已接入 1 个账号（当前号用 agy CLI）；如需额外小号可点右侧添加"
-              } else {
-                base = "当前号用 agy CLI，小号通过 Manager 账号 JSON 补充"
-              }
-              if let agyErr { return "\(base) · 异常：\(agyErr)" }
-              return base
-            }(),
-            led: agyLoading ? .warn : (agyErr != nil ? .error : (!agyList.isEmpty ? .ok : .warn))
+            subtitle: agySourceSubtitle(
+              agyEnabled: agyEnabled,
+              agyList: agyList,
+              agyErr: agyErr,
+              agyLoading: agyLoading
+            ),
+            led: !agyEnabled
+              ? .inactive
+              : (agyLoading
+                ? .warn
+                : (agyErr != nil
+                  ? .error
+                  : (d.prefs.t3AgyLive && t3Indicator.led == .warn
+                    ? .warn
+                    : (!agyList.isEmpty ? .ok : .warn)))),
+            showDivider: false,
+            bottomPadding: 8
           ) {
             if agyList.isEmpty {
               BadgePill(text: "等待观测账号", tone: .neutral, compact: true)
@@ -1665,6 +1679,60 @@ struct SourcesView: View {
               .buttonStyle(.borderedProminent)
               .controlSize(.small)
             }
+          }
+
+          VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 14) {
+              VStack(alignment: .leading, spacing: 4) {
+                ViewThatFits(in: .horizontal) {
+                  HStack(alignment: .center, spacing: 6) {
+                    StatusLED(state: t3Indicator.led, size: 6.5)
+                    Text("T3 多账号实时额度")
+                      .font(.system(size: scaled(12.5, factor: uiScale), weight: .semibold))
+                      .foregroundStyle(AppTheme.textPrimary)
+                      .lineLimit(1)
+                    BadgePill(text: t3Indicator.badge, tone: t3Indicator.tone, compact: true)
+                  }
+                  VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: 6) {
+                      StatusLED(state: t3Indicator.led, size: 6.5)
+                      Text("T3 多账号实时额度")
+                        .font(.system(size: scaled(12.5, factor: uiScale), weight: .semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    }
+                    BadgePill(text: t3Indicator.badge, tone: t3Indicator.tone, compact: true)
+                  }
+                }
+                Text("按账号匹配 T3 登录。刷新时临时复制登录文件，由官方 agy CLI 查询额度，可能触发续期。查询后删除副本，不写回 T3。")
+                  .font(.system(size: scaled(11.5, factor: uiScale)))
+                  .foregroundStyle(AppTheme.textTertiary)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+              .frame(maxWidth: .infinity, alignment: .leading)
+
+              Toggle("", isOn: $state.prefs.t3AgyLive)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .accessibilityLabel("T3 多账号实时额度")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9.5)
+            .background(
+              AppTheme.surfaceSecondary.opacity(0.55),
+              in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .overlay(
+              RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(AppTheme.borderSoft, lineWidth: 0.75)
+            )
+            .padding(.horizontal, 15)
+            .padding(.bottom, 12)
+
+            Rectangle()
+              .fill(AppTheme.borderSoft)
+              .frame(height: 0.75)
+              .padding(.leading, 15)
           }
 
           // 2.3 Gemini Web
@@ -2081,6 +2149,7 @@ struct SourcesView: View {
     subtitle: String,
     led: StatusLED.State,
     showDivider: Bool = true,
+    bottomPadding: CGFloat = 12,
     @ViewBuilder chips: () -> Chips,
     @ViewBuilder trailing: () -> Trailing
   ) -> some View {
@@ -2106,7 +2175,8 @@ struct SourcesView: View {
         trailing()
       }
       .padding(.horizontal, 15)
-      .padding(.vertical, 12)
+      .padding(.top, 12)
+      .padding(.bottom, bottomPadding)
 
       if showDivider {
         Rectangle()
@@ -2114,6 +2184,58 @@ struct SourcesView: View {
           .frame(height: 0.75)
           .padding(.leading, 15)
       }
+    }
+  }
+
+  private func agySourceSubtitle(
+    agyEnabled: Bool,
+    agyList: [Quota],
+    agyErr: String?,
+    agyLoading: Bool
+  ) -> String {
+    guard agyEnabled else {
+      return "Antigravity 额度轮询已暂停，可在「设置」中重新开启"
+    }
+    if d.prefs.t3AgyLive {
+      if agyLoading { return "正在查询已匹配的 T3 账号…" }
+      if let agyErr { return agyErr }
+      switch d.t3Status {
+      case .waiting: return "等待刷新 T3 账号额度"
+      case .unmatched: return "未匹配到 T3 登录，使用独立 agy CLI。请检查账号配置和自动发现设置"
+      case .partial(let names), .failed(let names): return "未能刷新：\(names.joined(separator: "、"))。请检查 T3 登录和账号映射"
+      case .ready: return "按 T3 登录身份分别查询，每 \(d.prefs.agyIntervalMinutes) 分钟刷新"
+      }
+    }
+    let base: String
+    if agyList.count > 1 {
+      base = "已自动接入 \(agyList.count) 个账号，无需重复添加；如需额外小号可点右侧添加"
+    } else if agyList.count == 1 {
+      base = "已接入 1 个账号（当前号用 agy CLI）；如需额外小号可点右侧添加"
+    } else {
+      base = "当前号用 agy CLI，小号通过 Manager 账号 JSON 补充"
+    }
+    if let agyErr { return "\(base) · 异常：\(agyErr)" }
+    return base
+  }
+
+  private func t3StatusIndicator(
+    enabled: Bool,
+    agyEnabled: Bool,
+    loading: Bool,
+    status: Dashboard.T3Status,
+    error: String?,
+    liveCount: Int
+  ) -> (led: StatusLED.State, badge: String, tone: BadgeTone) {
+    guard enabled else { return (.inactive, "默认关闭", .neutral) }
+    guard agyEnabled else { return (.inactive, "AGY 已暂停", .neutral) }
+    if loading { return (.warn, "刷新中", .blue) }
+    if error != nil { return (.error, "查询失败", .red) }
+    switch status {
+    case .unmatched: return (.warn, "未匹配 · 使用 CLI", .amber)
+    case .partial: return (.warn, "部分失败", .amber)
+    case .failed: return (.error, "查询失败", .red)
+    case .ready: return (.ok, "已刷新 \(liveCount) 个账号", .green)
+    case .waiting: return (.warn, "等待刷新", .blue)
     }
   }
 

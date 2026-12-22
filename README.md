@@ -27,6 +27,12 @@
   <img src="docs/images/widgets.png" width="69%" alt="大、中、小三种桌面小组件，低额度时显示警告">
 </p>
 
+### T3 多账号实时额度
+
+可选功能，默认关闭。先在本地配置中填写每个账号的 `emailHash`，再到 macOS「数据来源」开启「T3 多账号实时额度」。Web 面板有[独立开关](docs/WEB.md#反重力多账号配置)。不使用 T3 时仍可通过独立的 `agy` CLI 查询。
+
+开启后会将匹配的 T3 登录文件临时复制到独立目录，调用官方 CLI 查询额度，可能触发 OAuth 续期。请先阅读[凭据处理说明](docs/PRIVACY_AND_SECURITY.md#t3-实时额度)。
+
 ### 用量分析
 
 按时间范围、供应商或模型筛选，查看输入与输出 Token、缓存命中率和估算费用。估算金额按 API 参考价格计算，实际扣费以供应商账单为准。
@@ -54,7 +60,7 @@ npm start
 - 开启价格与汇率同步后，原生应用会请求 LiteLLM 公开价格表及汇率服务。额度查询使用你启用的数据源，例如 `gemini.google.com`、`api.deepseek.com`，或由本机已登录的 `codex`、`agy` CLI 发起查询。不会向项目方或第三方服务器上传统计库、会话内容或账号信息。
 - Gemini 网页 Chrome Cookie 只从 Chrome Cookies SQLite 读取，并在本机内存中借助钥匙串 `Chrome Safe Storage` 解密，仅用于查询 `gemini.google.com`。Cookie 不落盘、不写数据库、不进日志和桌面小组件。原生应用的手动 Cookie 只保存在本应用钥匙串项中。
 - T3 账号归属只在内存中把邮箱转为小写 SHA-256 并与本地配置比对，不保存、不展示明文邮箱或 OAuth Token。
-- 不保存提示词、模型回复、代码正文、工具内容、明文 Cookie、原始邮箱或 OAuth Token。
+- 不将提示词、模型回复、代码正文、工具内容、明文 Cookie、原始邮箱或 OAuth Token 写入统计数据库。
 - Web 面板默认只监听 `127.0.0.1:8610`。显式开启局域网访问后没有登录认证，仅限受信任网络使用，不要暴露到公网。
 
 完整的数据落盘边界、Cookie 读取细节、出站目标核验、备份与彻底清除指南见 [本地数据隐私与安全声明](docs/PRIVACY_AND_SECURITY.md)。

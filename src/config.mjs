@@ -72,7 +72,7 @@ function parseAntigravityAccounts(value) {
       : null;
     const rawEmailHash = String(item.emailHash ?? "").trim().toLowerCase();
     const emailHash = /^[a-f0-9]{64}$/.test(rawEmailHash) ? rawEmailHash : null;
-    if (!id || !t3ProviderId || seen.has(id)) continue;
+    if (!id || seen.has(id)) continue;
     seen.add(id);
     accounts.push({ id, label, t3ProviderId, ccSwitchAccountId, managerAccountId, emailHash });
   }
@@ -207,6 +207,7 @@ export function resolveConfig({ baseDir, env = process.env, home = os.homedir() 
     nativeAntigravityConversations: path.join(home, ".gemini", "antigravity", "conversations"),
     nativeAntigravityCliConversations: path.join(home, ".gemini", "antigravity-cli", "conversations"),
     antigravitySystemTokenFile: path.join(home, ".gemini", "jetski-standalone-oauth-token"),
+    t3AgyLive: fileConfig.t3AgyLive === true,
     antigravityAccounts,
     geminiWebAccounts,
     geminiWebCookieSource,

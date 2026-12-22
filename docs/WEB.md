@@ -153,6 +153,10 @@ Codex / DeepSeek 直接使用 OpenCodex 的 `inputTokens` 和缓存命中字段�
 
 ### 反重力多账号配置
 
+Web 端在本地配置顶层设置 `"t3AgyLive": true` 并重启服务后启用。macOS 端独立使用「数据来源」开关，需要开启配置自动发现或选定配置文件。两端默认关闭，建议只在常用的一端启用，避免重复查询。请使用可信的官方 `agy`，不要从他人提供的配置中加载可执行程序。
+
+实时查询要求每个账号有唯一的 `emailHash`，按登录身份匹配目录，不依赖 `t3ProviderId`。两端都不会自动修改账号映射。仅支持已落盘的 `antigravity-acp/antigravity-oauth-token` 登录文件。没有匹配时使用独立 CLI。存在匹配时，仅向匹配账号发起查询；失败时可显示已有 AM 或 CC Switch 快照，其他账号不借用该结果。详见[隐私说明](PRIVACY_AND_SECURITY.md#t3-实时额度)。
+
 多账号通过本地忽略的 `monitor.config.json` 配置，示例：
 
 ```json
@@ -179,7 +183,7 @@ Codex / DeepSeek 直接使用 OpenCodex 的 `inputTokens` 和缓存命中字段�
 }
 ```
 
-- `t3ProviderId` 对应 T3 Code 的 `~/.t3/userdata/providers/antigravity/<sha256(providerId)>/antigravity-acp/conversations`。T3 的多个 Antigravity profile 共享系统 Keychain，实际账号可能随全局登录切换，因此它只作为没有登录日志和令牌身份时的静态回退
+- `t3ProviderId` 对应 T3 Code 的 `~/.t3/userdata/providers/antigravity/<sha256(providerId)>/antigravity-acp/conversations`。T3 的多个 Antigravity profile 可能共享系统 Keychain，实际账号可能随全局登录切换，因此它只作为没有登录日志和令牌身份时的静态回退
 - `emailHash` 可选，填账号邮箱小写后的 SHA-256（`printf %s 'user@example.com' | tr '[:upper:]' '[:lower:]' | shasum -a 256`）。它用于把 T3 ACP 日志的认证行、T3 profile 令牌和 `~/.gemini/jetski-standalone-oauth-token` 里的 `id_token_email` 匹配到账号；不填时回退到原来的 `t3ProviderId` 目录归属
 - `ccSwitchAccountId` 对应 `~/.cc-switch/agy_accounts.json` 的账号 key，用于匹配该账号最近一次额度缓存
 - `managerAccountId` 对应 `~/.antigravity_tools/accounts/<id>.json` 的文件名，用于只读读取 Antigravity Manager 的额度快照和当前账号
@@ -257,7 +261,7 @@ Gemini 网页额度是独立的 Google 账号额度，和反重力里的 Gemini 
 - `POST /api/refresh` 校验同源 `Origin` 与 `Sec-Fetch-Site`。
 - 不提供旧版 `/api/state` 和 `/api/servicelog`，避免泄露 `runtime-port.json` 与原始服务日志。
 - 所有外部数据源只读。
-- 唯一写入内容是项目自己的 `.cache/`，只保存清洗后的额度快照（反重力、Gemini 网页）和账号切换时间线。
+- 除可选的 T3 临时查询目录外，持久化写入项目自己的 `.cache/`，只保存清洗后的额度快照（反重力、Gemini 网页）和账号切换时间线。
 - 服务端只白名单读取 `~/.cc-switch/agy_accounts.json` 的账号时间戳、最近额度和额度查询时间，不读取或返回邮箱、凭据和令牌。
 - 服务端只白名单读取 Antigravity Manager 账号文件里的额度窗口和观测时间，不读取或返回邮箱、令牌、设备指纹或其他账号元数据。
 - 为把 T3 Code 会话归属到账号，服务端只读扫描 T3 ACP 日志中的认证行，并读取 T3 profile 令牌文件与 `~/.gemini/jetski-standalone-oauth-token` 里的 `id_token_email` 字段；邮箱只在内存中计算 SHA-256 并与本地 `emailHash` 比对，不返回、不写入缓存或日志
@@ -294,7 +298,7 @@ npm test
 - `agy` 的官方命令一次只能查当前登录账号。配置 `managerAccountId` 后，其他账号优先显示 Antigravity Manager 最近一次轮询快照，页面刷新间隔取决于 Manager 的轮询设置。
 - 原生 Antigravity 与 `agy` CLI 共用会话目录，历史会话按账号切换时间线归属；T3 Code 会话按账号 profile 精确归属。
 - 费用为模型价格估算，不代表订阅账单或实际扣款。
-- 刷新按钮通过 OpenCodex 的官方额度探测接口刷新 Codex 与 DeepSeek，反重力通过 `agy` 自己的登录查询。监控不直接读取或转发任何凭据。
+- 刷新按钮通过 OpenCodex 的官方额度探测接口刷新 Codex 与 DeepSeek，反重力通过 `agy` 自己的登录查询。启用 T3 实时查询会向隔离的 agy 子进程提供临时登录副本。
 - 部分额度刷新失败时，页面仍会刷新其他成功的数据源，并保留失败项的旧快照。
 - 不读取 T3 Code 用量缓存，只读取其账号 profile 目录、ACP 日志的认证行和令牌里的 `id_token_email` 来归属 CC Switch 已同步的会话，避免重复计数。
 - 开启局域网访问后，同一受信任网络内的设备无需登录即可查看用量和额度并获得刷新按钮。

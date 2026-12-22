@@ -203,7 +203,7 @@ export class DashboardService {
         label: "agy 额度",
         status: sourceStatusLabel(agyQuota.status),
         updatedAt: agyQuota.observedAt,
-        complete: Array.isArray(agyQuota.groups) && agyQuota.groups.length > 0,
+        complete: agyQuota.t3 ? agyQuota.t3.every((r) => r.groups?.length) : Boolean(agyQuota.groups?.length),
         message: agyQuota.message || null,
       },
       managerSourceEntry(managerSnapshot),

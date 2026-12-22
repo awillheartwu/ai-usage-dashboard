@@ -121,12 +121,13 @@ public enum LiveQuota {
     }
   }
 
-  static func agy(executable: URL, timeout: TimeInterval = 25) async throws -> Quota {
+  static func agy(executable: URL, timeout: TimeInterval = 25, isolatedHome: URL? = nil) async throws -> Quota {
     try Task.checkCancellation()
     let child = LiveQuotaSubprocess(
       provider: "agy",
       executable: executable,
-      arguments: ["usage", "--json"],
+      arguments: (isolatedHome.map { ["--log-file", $0.appendingPathComponent("usage.log").path] } ?? []) + ["usage", "--json"],
+      isolatedHome: isolatedHome,
       maxOutputBytes: 2 * 1024 * 1024
     )
     try child.start()
@@ -568,6 +569,7 @@ final class LiveQuotaSubprocess: @unchecked Sendable {
     provider: String,
     executable: URL,
     arguments: [String],
+    isolatedHome: URL? = nil,
     maxOutputBytes: Int
   ) {
     self.provider = provider
@@ -575,6 +577,15 @@ final class LiveQuotaSubprocess: @unchecked Sendable {
     self.arguments = arguments
     self.maxOutputBytes = maxOutputBytes
     self.channel = LiveQuotaLineChannel(provider: provider)
+    if let home = isolatedHome {
+      process.currentDirectoryURL = home
+      process.environment = [
+        "HOME": home.path, "USERPROFILE": home.path, "TMPDIR": home.path,
+        "PATH": "/usr/bin:/bin", "BROWSER": "/usr/bin/false",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1", "AGY_ACP_FORCE_FILE_STORAGE": "1",
+        "AGY_CLI_DISABLE_AUTO_UPDATE": "true", "SSH_CONNECTION": "127.0.0.1 0 127.0.0.1 0"
+      ]
+    }
   }
 
   deinit {
@@ -1443,5 +1454,83 @@ final class BalanceRedirectPolicy: NSObject, URLSessionTaskDelegate {
     completionHandler: @escaping @Sendable (URLRequest?) -> Void
   ) {
     completionHandler(nil)
+  }
+}
+
+// Only configured identities can opt into a probe. A profile name is not proof of login.
+public enum T3AgyQuota {
+  public static let tag = "T3 实时"
+  public struct Result: Sendable {
+    public var quotas = [Quota]()
+    public var failed = [String]()
+    public init() {}
+  }
+
+  public static func query(home: URL, config: LocalConfig, executable: URL? = nil) async throws -> Result {
+    var result = Result()
+    let fm = FileManager.default
+    let root = home.appendingPathComponent(".t3/userdata/providers/antigravity")
+    guard config.accounts.contains(where: { $0.hash?.count == 64 }),
+      let profiles = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+    else { return result }
+    var sources = [String: [URL]]()
+    for profile in profiles where profile.lastPathComponent.range(
+      of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
+    {
+      let file = profile.appendingPathComponent("antigravity-acp/antigravity-oauth-token")
+      guard file.resolvingSymlinksInPath() == file.standardizedFileURL,
+        let hash = LocalConfig.identity(file) else { continue }
+      sources[hash, default: []].append(file)
+    }
+    for account in config.accounts {
+      try Task.checkCancellation()
+      guard let hash = account.hash, let files = sources[hash] else { continue }
+      guard files.count == 1, config.accounts.filter({ $0.hash == hash }).count == 1,
+        let cli = executable ?? LiveQuotaExecutableResolver.resolve("agy") else {
+        result.failed.append(account.label)
+        continue
+      }
+      do {
+        var q = try await probe(files[0], hash: hash, cli: cli)
+        q.id = "agy-" + account.id
+        q.accountId = account.id
+        q.accountLabel = account.label
+        q.sourceTag = tag
+        result.quotas.append(q)
+      } catch {
+        try Task.checkCancellation()
+        result.failed.append(account.label)
+      }
+    }
+    return result
+  }
+
+  private static func probe(_ source: URL, hash: String, cli: URL) async throws -> Quota {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory.appendingPathComponent("aiusage-agy-" + UUID().uuidString)
+    try fm.createDirectory(at: tmp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    let observer = NotificationCenter.default.addObserver(
+      forName: Notification.Name("NSApplicationWillTerminateNotification"), object: nil, queue: nil
+    ) { _ in try? FileManager.default.removeItem(at: tmp) }
+    defer {
+      NotificationCenter.default.removeObserver(observer)
+      try? fm.removeItem(at: tmp)
+    }
+    let dir = tmp.appendingPathComponent(".gemini/antigravity-cli")
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    let copy = dir.appendingPathComponent(source.lastPathComponent)
+    let data = try Data(contentsOf: source)
+    guard fm.createFile(atPath: copy.path, contents: data, attributes: [.posixPermissions: 0o600]),
+      LocalConfig.identity(copy) == hash else { throw LiveQuotaError.unauthorized("agy") }
+    let quota = try await LiveQuota.agy(executable: cli, isolatedHome: tmp)
+    let log = try String(contentsOf: tmp.appendingPathComponent("usage.log"), encoding: .utf8)
+    let identities = Set(log.matches(of: /applyAuthResult:\s*email=([^,\s]+)/).map {
+      LocalConfig.digest($0.1.lowercased())
+    })
+    guard identities == [hash], try Data(contentsOf: source) == data else {
+      throw LiveQuotaError.unauthorized("agy")
+    }
+    try fm.removeItem(at: tmp)
+    return quota
   }
 }
