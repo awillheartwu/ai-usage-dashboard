@@ -484,11 +484,55 @@ public enum RemoteSync {
         let errPipe = Pipe()
         proc.standardError = errPipe
 
-        let lock = NSLock()
-        var finished = false
-        var timedOut = false
-        var stdoutData = Data()
-        var stderrData = Data()
+        final class ProcessCaptureState: @unchecked Sendable {
+          private let lock = NSLock()
+          private var finished = false
+          private var timedOut = false
+          private var stdoutData = Data()
+          private var stderrData = Data()
+
+          func appendStdout(_ chunk: Data, limit: Int = 8_192) {
+            lock.lock()
+            if stdoutData.count < limit {
+              stdoutData.append(chunk.prefix(limit - stdoutData.count))
+            }
+            lock.unlock()
+          }
+
+          func appendStderr(_ chunk: Data, limit: Int = 16_384) {
+            lock.lock()
+            if stderrData.count < limit {
+              stderrData.append(chunk.prefix(limit - stderrData.count))
+            }
+            lock.unlock()
+          }
+
+          func markTimedOutIfNotFinished() -> Bool {
+            lock.lock()
+            let shouldKill = !finished
+            if shouldKill { timedOut = true }
+            lock.unlock()
+            return shouldKill
+          }
+
+          func markFinishedAndReadTimedOut() -> Bool {
+            lock.lock()
+            finished = true
+            let result = timedOut
+            lock.unlock()
+            return result
+          }
+
+          func readOutputs() -> (stdout: String, stderr: String) {
+            lock.lock()
+            let out = String(decoding: stdoutData, as: UTF8.self)
+            let err = String(decoding: stderrData, as: UTF8.self)
+            lock.unlock()
+            return (out, err)
+          }
+        }
+
+        let state = ProcessCaptureState()
 
         let readGroup = DispatchGroup()
         if let outPipe {
@@ -498,11 +542,7 @@ public enum RemoteSync {
             while true {
               let chunk = fh.availableData
               if chunk.isEmpty { break }
-              lock.lock()
-              if stdoutData.count < 8_192 {
-                stdoutData.append(chunk.prefix(8_192 - stdoutData.count))
-              }
-              lock.unlock()
+              state.appendStdout(chunk)
             }
             readGroup.leave()
           }
@@ -513,11 +553,7 @@ public enum RemoteSync {
           while true {
             let chunk = fh.availableData
             if chunk.isEmpty { break }
-            lock.lock()
-            if stderrData.count < 16_384 {
-              stderrData.append(chunk.prefix(16_384 - stderrData.count))
-            }
-            lock.unlock()
+            state.appendStderr(chunk)
           }
           readGroup.leave()
         }
@@ -525,11 +561,7 @@ public enum RemoteSync {
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
         timer.schedule(deadline: .now() + timeout)
         timer.setEventHandler {
-          lock.lock()
-          let shouldKill = !finished
-          if shouldKill { timedOut = true }
-          lock.unlock()
-          if shouldKill, proc.isRunning {
+          if state.markTimedOutIfNotFinished(), proc.isRunning {
             proc.terminate()
           }
         }
@@ -550,25 +582,19 @@ public enum RemoteSync {
         }
         timer.resume()
         proc.waitUntilExit()
-        lock.lock()
-        finished = true
-        let wasTimedOut = timedOut
-        lock.unlock()
+        let wasTimedOut = state.markFinishedAndReadTimedOut()
         timer.cancel()
         try? outPipe?.fileHandleForWriting.close()
         try? errPipe.fileHandleForWriting.close()
         _ = readGroup.wait(timeout: .now() + 2)
         try? outPipe?.fileHandleForReading.close()
         try? errPipe.fileHandleForReading.close()
-        lock.lock()
-        let outText = String(decoding: stdoutData, as: UTF8.self)
-        let errText = String(decoding: stderrData, as: UTF8.self)
-        lock.unlock()
+        let outputs = state.readOutputs()
         continuation.resume(
           returning: ProcessOutcome(
             exitCode: proc.terminationStatus,
-            stdout: outText,
-            stderr: errText,
+            stdout: outputs.stdout,
+            stderr: outputs.stderr,
             timedOut: wasTimedOut,
             cancelled: Task.isCancelled))
       }
