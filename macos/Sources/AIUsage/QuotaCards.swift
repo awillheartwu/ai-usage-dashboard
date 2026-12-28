@@ -997,9 +997,29 @@ struct QuotaForecastWorkspace: View {
   @Environment(\.uiScaleFactor) private var uiScale
   @State private var selectedQuotaID = ""
   @State private var selectedBucketName = ""
+  @State private var contentWidth: CGFloat = 0
 
   private var forecastQuotas: [Quota] {
     d.visible.filter { !$0.buckets.isEmpty && $0.id != "deepseek" }
+  }
+
+  private var forecastColumnCount: Int {
+    let count = activeForecasts.count
+    guard count > 1 else { return 1 }
+    if contentWidth > 0 && contentWidth < scaled(560, factor: uiScale) {
+      return 1
+    }
+    switch count {
+    case 2, 4:
+      return 2
+    case 3:
+      return (contentWidth == 0 || contentWidth >= scaled(840, factor: uiScale)) ? 3 : 2
+    default:
+      if contentWidth > 0 {
+        return min(count, max(1, Int((contentWidth + 12) / (scaled(280, factor: uiScale) + 12))))
+      }
+      return min(count, 3)
+    }
   }
 
   private var activeQuota: Quota? {
@@ -1181,10 +1201,10 @@ struct QuotaForecastWorkspace: View {
               providerSelectorPills
             }
 
-            // Forecast Summary Cards per Bucket (Adaptive for narrow windows & comfortable scale)
-            let cols = [
-              GridItem(.adaptive(minimum: scaled(260, factor: uiScale)), spacing: 12, alignment: .top)
-            ]
+            // Forecast Summary Cards per Bucket (Equal-width grid aligned flush with chart & rhythm boxes)
+            let cols = Array(
+              repeating: GridItem(.flexible(minimum: 0), spacing: 12, alignment: .top),
+              count: forecastColumnCount)
             LazyVGrid(columns: cols, spacing: 12) {
               ForEach(activeForecasts) { f in
                 forecastSummaryCard(f)
@@ -1207,49 +1227,89 @@ struct QuotaForecastWorkspace: View {
               }
             }
           }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+          } action: { newWidth in
+            if abs(newWidth - contentWidth) > 1 {
+              contentWidth = newWidth
+            }
+          }
         }
       }
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
     .task {
       await d.refreshForecasts()
     }
   }
 
-  private var providerSelectorPills: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      HStack(spacing: 2.5) {
-        ForEach(Array(forecastQuotas.enumerated()), id: \.element.id) { idx, q in
-          let isSelected = q.id == activeQuota?.id
-          Button {
-            selectedQuotaID = q.id
-            selectedBucketName = ""
-          } label: {
-            Text(quotaTabLabel(q, index: idx))
-              .font(.system(size: scaled(11.5, factor: uiScale), weight: isSelected ? .semibold : .medium))
-              .foregroundStyle(isSelected ? AppTheme.textPrimary : AppTheme.textSecondary)
-              .lineLimit(1)
-              .padding(.horizontal, 9)
-              .padding(.vertical, 4.5)
-              .background(
-                isSelected ? AppTheme.segmentActive : Color.clear,
-                in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-              .plainHitTarget(cornerRadius: 6, showHoverEffect: !isSelected)
-          }
-          .buttonStyle(.plain)
+  private var providerSelectorTrack: some View {
+    HStack(spacing: 2.5) {
+      ForEach(Array(forecastQuotas.enumerated()), id: \.element.id) { idx, q in
+        let isSelected = q.id == activeQuota?.id
+        Button {
+          selectedQuotaID = q.id
+          selectedBucketName = ""
+        } label: {
+          Text(quotaTabLabel(q, index: idx))
+            .font(.system(size: scaled(11.5, factor: uiScale), weight: isSelected ? .semibold : .medium))
+            .foregroundStyle(isSelected ? AppTheme.textPrimary : AppTheme.textSecondary)
+            .lineLimit(1)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4.5)
+            .background(
+              isSelected ? AppTheme.segmentActive : Color.clear,
+              in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .plainHitTarget(cornerRadius: 6, showHoverEffect: !isSelected)
         }
+        .buttonStyle(.plain)
       }
-      .padding(3)
-      .background(AppTheme.segmentTrack, in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
-      .overlay(
-        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-          .strokeBorder(AppTheme.borderSoft, lineWidth: 0.75)
-      )
     }
+    .padding(3)
+    .background(AppTheme.segmentTrack, in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+        .strokeBorder(AppTheme.borderSoft, lineWidth: 0.75)
+    )
+  }
+
+  private var providerSelectorPills: some View {
+    ViewThatFits(in: .horizontal) {
+      providerSelectorTrack
+      ScrollView(.horizontal, showsIndicators: false) {
+        providerSelectorTrack
+      }
+    }
+  }
+
+  private func forecastMetricItems(_ f: QuotaBucketForecast) -> [(label: String, value: String, color: Color)] {
+    var items = [(label: String, value: String, color: Color)]()
+    if f.windowKind == .short5h {
+      if let rate = f.burnRatePerHour {
+        items.append(("活跃速率", String(format: "%.1f%%/h", rate), AppTheme.blueText))
+      }
+      if let safe = f.safeBudgetPerHour {
+        items.append(("安全配速", String(format: "%.1f%%/h", safe), AppTheme.tealText))
+      }
+    } else if f.windowKind == .weekly7d {
+      if let rate = f.burnRatePerDay {
+        items.append(("近期日耗", String(format: "%.1f%%/天", rate), AppTheme.blueText))
+      }
+      if let safe = f.safeBudgetPerDay {
+        items.append(("安全预算", String(format: "%.1f%%/天", safe), AppTheme.tealText))
+      }
+    }
+    if let tpp = f.weightedTokensPerPercent {
+      items.append(("1% ≈", "\(compact(Int(tpp))) 加权 tok", AppTheme.purpleText))
+    }
+    return items
   }
 
   private func forecastSummaryCard(_ f: QuotaBucketForecast) -> some View {
     let headline = primaryHeadline(for: f)
     let isSelectedForChart = activeChartForecast?.bucketName == f.bucketName
+    let metrics = forecastMetricItems(f)
     return Button {
       selectedBucketName = f.bucketName
     } label: {
@@ -1276,23 +1336,24 @@ struct QuotaForecastWorkspace: View {
             .lineLimit(1)
         }
 
-        ViewThatFits(in: .horizontal) {
-          metricChipsRow(f)
-          VStack(alignment: .leading, spacing: 5) {
-            metricChipsRow(f, includeCalibration: false)
-            if let tpp = f.weightedTokensPerPercent {
-              metricChip("1% ≈", value: "\(compact(Int(tpp))) 加权 tok", color: AppTheme.purpleText)
+        if !metrics.isEmpty {
+          WrappingHStack(spacing: 6, rowSpacing: 5) {
+            ForEach(Array(metrics.enumerated()), id: \.offset) { _, item in
+              metricChip(item.label, value: item.value, color: item.color)
             }
           }
+          .frame(maxWidth: .infinity, alignment: .leading)
         }
+
+        Spacer(minLength: 0)
 
         Text(forecastBasisText(f))
           .font(.system(size: scaled(11, factor: uiScale)))
           .foregroundStyle(AppTheme.textTertiary)
           .lineLimit(1)
       }
+      .frame(maxWidth: .infinity, minHeight: scaled(114, factor: uiScale), alignment: .topLeading)
       .padding(11)
-      .frame(maxWidth: .infinity, alignment: .leading)
       .background(
         AppTheme.surfaceSecondary.opacity(isSelectedForChart ? 0.85 : 0.45),
         in: RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -1302,31 +1363,10 @@ struct QuotaForecastWorkspace: View {
             isSelectedForChart ? AppTheme.teal.opacity(0.65) : AppTheme.borderSoft,
             lineWidth: isSelectedForChart ? 1.2 : 0.75)
       )
+      .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
     .buttonStyle(.plain)
-  }
-
-  private func metricChipsRow(_ f: QuotaBucketForecast, includeCalibration: Bool = true) -> some View {
-    HStack(spacing: 8) {
-      if f.windowKind == .short5h {
-        if let rate = f.burnRatePerHour {
-          metricChip("活跃速率", value: String(format: "%.1f%%/h", rate), color: AppTheme.blueText)
-        }
-        if let safe = f.safeBudgetPerHour {
-          metricChip("安全配速", value: String(format: "%.1f%%/h", safe), color: AppTheme.tealText)
-        }
-      } else if f.windowKind == .weekly7d {
-        if let rate = f.burnRatePerDay {
-          metricChip("近期日耗", value: String(format: "%.1f%%/天", rate), color: AppTheme.blueText)
-        }
-        if let safe = f.safeBudgetPerDay {
-          metricChip("安全预算", value: String(format: "%.1f%%/天", safe), color: AppTheme.tealText)
-        }
-      }
-      if includeCalibration, let tpp = f.weightedTokensPerPercent {
-        metricChip("1% ≈", value: "\(compact(Int(tpp))) 加权 tok", color: AppTheme.purpleText)
-      }
-    }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private func forecastBasisText(_ f: QuotaBucketForecast) -> String {
@@ -1464,6 +1504,7 @@ struct QuotaForecastWorkspace: View {
       }
     }
     .padding(11)
+    .frame(maxWidth: .infinity, alignment: .leading)
     .background(AppTheme.surfaceSecondary.opacity(0.35), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     .overlay(
       RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -1529,6 +1570,7 @@ struct QuotaForecastWorkspace: View {
     }
     .padding(.horizontal, 11)
     .padding(.vertical, 9)
+    .frame(maxWidth: .infinity, alignment: .leading)
     .background(AppTheme.surfaceSecondary.opacity(0.35), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     .overlay(
       RoundedRectangle(cornerRadius: 9, style: .continuous)
