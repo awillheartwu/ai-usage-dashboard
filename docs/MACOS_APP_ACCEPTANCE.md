@@ -224,10 +224,11 @@ vmmap --summary "$PID" | grep -E 'Physical footprint|Footprint'
    - **手动 Cookie**：从浏览器复制 `Cookie` 请求头，保存到本应用专属钥匙串项。保存后不回显明文，可在设置中一键清除。Cookie 过期后需重新粘贴。
    - **WebKit 备选**：使用应用自己的独立网页会话登录并核对账号，不读取 Chrome Cookies 与 Chrome 钥匙串。Google 可能拒绝内嵌登录，此时无法独立刷新。
    - **旧 Web 快照（可选）**：只读显示原 Web 项目 `.cache/gemini-web-quota.json` 中已有的脱敏结果，不触发网页查询。
-3. **AGY 小号**。当前支持选择 Manager 账号 JSON 读取已有额度。文件可能含授权信息，仅解析白名单额度字段，应用不会用它登录、刷新或切换账号。如遇 `VALIDATION_REQUIRED`，请自行完成 Google 验证。独立多账号 OAuth 尚未交付。
-4. **桌面小组件**。默认临时签名包通过沙盒只读例外读取 `~/Library/Application Support/AIUsage/Widget/snapshot.json`。若另选 App Group 模式，主应用与扩展需使用同一开发团队和已注册的共享组。工程提供 `Config` 中的两个权限文件。可用下方命令构建签名候选，再审查两个产物的 entitlements、系统小组件注册、三种尺寸、主应用退出后快照及点击跳转。团队权限、配置文件和 Bundle ID 需符合本人开发账号条件。未验证成功前请使用菜单栏。
+3. **AGY 多账号与 T3 实时额度**。支持选择本地缓存/快照读取已有额度，也支持在「数据来源」中显式开启可选的「T3 多账号实时额度」（按本地配置 `emailHash` 核验身份后使用隔离临时副本调用官方 `agy` 查询，完成后立即清理且不写回 T3）。文件或凭据仅用于本机查询，如遇 `VALIDATION_REQUIRED` 请自行完成 Google 验证。
+4. **远程机器只读同步（SSH）与额度预测**。可在「数据来源」配置可选的远程机器只读同步（免密 SSH 或钥匙串保存密码 + `SSH_ASKPASS`），单向 `rsync` 仅拉取白名单会话与归属日志、不拉取任何凭据；在侧边栏「额度预测」页核对各账号 5h/7d 预测卡等宽对齐、趋势预测曲线及个人 24 小时活跃权重显示。
+5. **桌面小组件**。默认临时签名包通过沙盒只读例外读取 `~/Library/Application Support/AIUsage/Widget/snapshot.json`。若另选 App Group 模式，主应用与扩展需使用同一开发团队和已注册的共享组。工程提供 `Config` 中的两个权限文件。可用下方命令构建签名候选，再审查两个产物的 entitlements、系统小组件注册、三种尺寸、主应用退出后快照及点击跳转。团队权限、配置文件和 Bundle ID 需符合本人开发账号条件。未验证成功前请使用菜单栏。
 
-5. **公开模型价格与参考汇率**。应用默认开启匿名只读同步，仅访问 `raw.githubusercontent.com` 上的 LiteLLM 开源价格表，以及 `api.frankfurter.app`（`api.frankfurter.dev`）或备选 `open.er-api.com` 的公开 USD/CNY 参考汇率，用于更新本地价格缓存与人民币折算展示，不发送任何用户数据、Cookie、账号或统计记录。可在设置中关闭自动同步，关闭后不再自动请求公开源，并可使用离线内置价格表与手动汇率。
+6. **公开模型价格与参考汇率**。应用默认开启匿名只读同步，仅访问 `raw.githubusercontent.com` 上的 LiteLLM 开源价格表，以及 `api.frankfurter.app`（`api.frankfurter.dev`）或备选 `open.er-api.com` 的公开 USD/CNY 参考汇率，用于更新本地价格缓存与人民币折算展示，不发送任何用户数据、Cookie、账号或统计记录。可在设置中关闭自动同步，关闭后不再自动请求公开源，并可使用离线内置价格表与手动汇率。
 
 ```sh
 cd macos
