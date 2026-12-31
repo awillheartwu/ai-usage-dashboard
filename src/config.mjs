@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,7 +11,7 @@ export const RANGE_DEFS = Object.freeze({
   all: { key: "all", label: "全部", spanMs: null },
 });
 
-export const PROVIDER_FILTERS = Object.freeze(["all", "codex", "deepseek", "antigravity"]);
+export const PROVIDER_FILTERS = Object.freeze(["all", "codex", "claude", "deepseek", "antigravity"]);
 
 export function expandHome(value, home = os.homedir()) {
   const input = String(value ?? "");
@@ -98,6 +99,32 @@ function parseGeminiWebAccounts(value) {
   return accounts;
 }
 
+export function claudeHash(value) {
+  if (typeof value !== "string" || !value.trim() || /[\p{Cc}]/u.test(value)) return null;
+  return createHash("sha256").update(value.trim().toLowerCase()).digest("hex");
+}
+
+export function safeClaudeName(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 128 &&
+    !/[\p{Cc}@/\\]|[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}|^sk-|bearer |cookie:/iu.test(value);
+}
+
+export function parseClaudeAccounts(raw) {
+  const accounts = [];
+  const validHash = (s) => typeof s === "string" && /^[a-f0-9]{64}$/.test(s) ? s : null;
+  for (const item of Array.isArray(raw) ? raw : []) {
+    const id = item?.id;
+    if (!safeClaudeName(id) || !/^[A-Za-z0-9_-]+$/.test(id) || accounts.some((a) => a.id === id)) continue;
+    accounts.push({
+      id, label: safeClaudeName(item.label) ? item.label : id,
+      accountUuidHash: validHash(item.accountUuidHash),
+      emailHash: validHash(item.emailHash),
+      ccSwitchLocalIdHash: claudeHash(item.ccSwitchLocalId),
+    });
+  }
+  return accounts;
+}
+
 export function resolveConfig({ baseDir, env = process.env, home = os.homedir() } = {}) {
   const root = path.resolve(baseDir ?? process.cwd());
   const fileConfig = readJsonFile(path.join(root, "monitor.config.json"));
@@ -107,6 +134,7 @@ export function resolveConfig({ baseDir, env = process.env, home = os.homedir() 
     pick("OPENCODEX_HOME", "opencodexHome") || path.join(home, ".opencodex"),
     home,
   );
+  const claudeHome = expandHome(pick("CLAUDE_HOME", "claudeHome") || "~/.claude", home);
   const ccSwitchDb = expandHome(
     pick("CC_SWITCH_DB", "ccSwitchDb") || path.join(home, ".cc-switch", "cc-switch.db"),
     home,
@@ -200,6 +228,12 @@ export function resolveConfig({ baseDir, env = process.env, home = os.homedir() 
     opencodexConfigFile: path.join(opencodexHome, "config.json"),
     opencodexUrl: pick("OPENCODEX_URL", "openCodexUrl")?.replace(/\/+$/, "") || null,
     openCodexApiTimeoutMs,
+    claudeHome,
+    claudeProjectsDir: path.join(claudeHome, "projects"),
+    claudeJsonFile: expandHome(pick("CLAUDE_JSON_FILE", "claudeJsonFile") || "~/.claude.json", home),
+    claudeAccounts: parseClaudeAccounts(fileConfig.claudeAccounts),
+    ccSwitchClaudeAccountsDir: path.join(path.dirname(ccSwitchDb), "claude-accounts"),
+    ccSwitchClaudeAccountsFile: path.join(path.dirname(ccSwitchDb), "claude_accounts.json"),
     ccSwitchDb,
     agyAccountsFile,
     antigravityManagerHome,

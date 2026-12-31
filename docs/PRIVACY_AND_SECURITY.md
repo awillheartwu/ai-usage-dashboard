@@ -8,7 +8,7 @@
 - **零云端上传**。本项目没有自建远端服务，也不把本地统计库、会话内容、配置、账号信息或分析结果上传到任何项目方或第三方服务器。公开价格表与参考汇率请求均为匿名只读获取，不携带任何用户数据。
 - **零遥测、零埋点、零追踪**。不接入分析、崩溃上报、广告、设备指纹或远程配置 SDK。Swift 包只使用系统框架与 SQLite3，Web 面板没有 npm 依赖。
 - **零外部代理接管**。不拦截、不转发、不记录 Codex、Antigravity、CC Switch、OpenCodex、Chrome 或其他软件的流量，不控制浏览器，不注入其他进程，不替代任何官方客户端。
-- **绝不修改第三方原始配置与登录态**。不写入 Codex、Antigravity、CC Switch、OpenCodex、Chrome 的配置、会话文件、数据库、Cookie 或钥匙串项，不切换账号。可选 T3 实时查询使用独立临时登录副本，官方 CLI 可能在其中续期。除此以外，原生应用只写自己的应用数据目录、自己的偏好设置、自己的钥匙串项、用户在保存对话框中主动选择的数据库备份导出文件（`0600` 权限），以及自己的桌面小组件快照。Web 面板只写自己的 `.cache/`。
+- **绝不修改第三方原始配置与登录态**。不写入 Codex、Claude Code、Antigravity、CC Switch、OpenCodex、Chrome 的配置、会话文件、数据库、Cookie 或钥匙串项，不切换账号。Claude Code 额度仅以 100% 本地只读方式解析 `~/.claude.json`（及可选 `~/.cc-switch/claude-accounts/*/config/.claude.json`）中的 `cachedUsageUtilization` 缓存字段，不读取 `Claude Code-credentials` 等钥匙串项，也不向 Anthropic 发起任何网络请求。可选 T3 实时查询使用独立临时登录副本，官方 CLI 可能在其中续期。除此以外，原生应用只写自己的应用数据目录、自己的偏好设置、自己的钥匙串项、用户在保存对话框中主动选择的数据库备份导出文件（`0600` 权限），以及自己的桌面小组件快照。Web 面板只写自己的 `.cache/`。
 - **在设置中可控的本地历史保留**。本地用量历史默认仅保留最近 180 天，可在设置中改为 90 天、180 天、365 天或永久保留。清理出过期记录并发生删除后会执行 SQLite `VACUUM` 回收磁盘空间，只作用于本应用自己的数据库。
 - **最小必要外联**。应用只访问你启用来源对应的官方额度端点、启动本机已登录的官方 CLI 查询额度，以及获取可关闭的匿名公开模型价格表与参考汇率。外联目标见下方“出站网络目标”。
 
@@ -54,6 +54,7 @@
 
 | 触发条件 | 目标 | 发送内容 |
 | --- | --- | --- |
+| 启用 Claude Code 额度读取 | 无（纯本地文件只读） | 仅在本地只读解析 `~/.claude.json` 及可选 `~/.cc-switch/claude-accounts/*/config/.claude.json` 的 `cachedUsageUtilization` 与非敏感套餐档位；零出站网络请求，不读取 Anthropic 钥匙串/OAuth 凭据。 |
 | 启用 Codex 额度查询 | 本机 `codex app-server` 子进程（由其使用你现有官方登录查询） | 通过标准输入输出发送初始化、账号读取与额度读取 JSON-RPC 请求。应用不读取或保存登录令牌。 |
 | 启用 AGY 额度查询 | 本机 `agy usage --json` | 由 `agy` 使用当前官方登录查询额度。应用只读取标准输出中的额度 JSON。 |
 | 启用 DeepSeek 余额且已配置 Key | `https://api.deepseek.com/user/balance` | `Authorization: Bearer <你的 Key>`。使用临时 `URLSession`，禁用 Cookie 存储、缓存与重定向。 |
@@ -120,8 +121,8 @@ macOS「数据来源」与 Web 的 `t3AgyLive` 配置相互独立，默认关闭
 macOS「数据来源」支持可选配置多台远程机器（如 WSL、Linux 开发机或另一台 Mac），默认不配置、零后台连接。开启后通过系统 SSH 与 `rsync` 单向只读拉取：
 
 - 默认使用系统本机免密 SSH（`BatchMode=yes`）；也支持在编辑弹窗中显式选择「SSH 密码认证」，密码仅存入本机 macOS 钥匙串（Keychain），调用时通过临时 `0700` 目录下的 `SSH_ASKPASS` 传递（不出现在命令行参数或日志中）并在结束后立即删除。两种模式均遵循 `~/.ssh/known_hosts` 主机指纹校验，不静默关闭指纹验证。
-- 仅白名单拉取 `~/.codex/sessions`、`~/.codex/archived_sessions` 下的 `.jsonl`，`~/.gemini/antigravity*/conversations` 与 `~/.t3/userdata/providers/antigravity/*/antigravity-acp/conversations` 下的 `.db`（含同级 `-wal`/`-shm`），以及 `antigravity-acp/log/*.log`。
-- 显式排除所有其他文件与符号链接，绝不拉取远端 `auth.json`、`antigravity-oauth-token`、`jetski-standalone-oauth-token`、Cookie 或 SSH 私钥。
+- 仅白名单拉取 `~/.codex/sessions`、`~/.codex/archived_sessions`、`~/.claude/projects` 下的 `.jsonl`，`~/.gemini/antigravity*/conversations` 与 `~/.t3/userdata/providers/antigravity/*/antigravity-acp/conversations` 下的 `.db`（含同级 `-wal`/`-shm`），以及 `antigravity-acp/log/*.log`。
+- 显式排除所有其他文件与符号链接，绝不拉取远端 `auth.json`、`~/.claude.json`、`~/.claude/settings.json`、`antigravity-oauth-token`、`jetski-standalone-oauth-token`、Cookie 或 SSH 私钥。
 - 镜像目录保存在本机应用数据目录的 `remotes/` 下（`0700` 权限）；不使用 `--delete`，远端离线或清理旧日志时保留本地已统计数据。移除远程机器时同时清理对应镜像目录与钥匙串中的远程 SSH 密码，不影响本地统计库。
 
 ### 会话归属读取哪些本地信息

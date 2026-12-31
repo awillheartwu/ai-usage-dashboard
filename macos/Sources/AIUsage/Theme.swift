@@ -162,6 +162,10 @@ enum AppTheme {
   static let redText = adaptive(light: hex(0xB91C1C), dark: hex(0xF87171))
   static let redSoft = adaptive(light: hex(0xDC2626, alpha: 0.12), dark: hex(0xEF4444, alpha: 0.16))
 
+  static let coral = adaptive(light: hex(0xD97757), dark: hex(0xE88D6D))
+  static let coralText = adaptive(light: hex(0xB85535), dark: hex(0xF3A68A))
+  static let coralSoft = adaptive(light: hex(0xD97757, alpha: 0.13), dark: hex(0xE88D6D, alpha: 0.17))
+
   static let trustBorder = adaptive(light: hex(0x10B981, alpha: 0.34), dark: hex(0x34D399, alpha: 0.30))
   static let trustGradient = LinearGradient(
     colors: [
@@ -178,6 +182,7 @@ enum AppTheme {
 
 enum ProviderBrand: String, CaseIterable, Identifiable, Sendable {
   case codex
+  case claude
   case agy
   case gemini
   case deepseek
@@ -195,6 +200,11 @@ enum ProviderBrand: String, CaseIterable, Identifiable, Sendable {
     {
       return .agy
     }
+    if lower == "claude" || lower.hasPrefix("claude-") || lower.contains("claude code")
+      || lower.contains("anthropic")
+    {
+      return .claude
+    }
     if lower == "web" || lower.hasPrefix("web-") || lower.hasPrefix("cache-")
       || lower.contains("gemini")
     {
@@ -209,6 +219,7 @@ enum ProviderBrand: String, CaseIterable, Identifiable, Sendable {
   var displayName: String {
     switch self {
     case .codex: "Codex"
+    case .claude: "Claude Code"
     case .agy: "Antigravity"
     case .gemini: "Gemini 网页"
     case .deepseek: "DeepSeek"
@@ -219,6 +230,7 @@ enum ProviderBrand: String, CaseIterable, Identifiable, Sendable {
   var shortName: String {
     switch self {
     case .codex: "Codex"
+    case .claude: "Claude"
     case .agy: "AGY"
     case .gemini: "Gemini"
     case .deepseek: "DeepSeek"
@@ -229,6 +241,7 @@ enum ProviderBrand: String, CaseIterable, Identifiable, Sendable {
   var accentColor: Color {
     switch self {
     case .codex: AppTheme.teal
+    case .claude: AppTheme.coral
     case .agy: AppTheme.indigo
     case .gemini: AppTheme.accent
     case .deepseek: AppTheme.blueText
@@ -239,6 +252,7 @@ enum ProviderBrand: String, CaseIterable, Identifiable, Sendable {
   var textColor: Color {
     switch self {
     case .codex: AppTheme.tealText
+    case .claude: AppTheme.coralText
     case .agy: AppTheme.indigoText
     case .gemini: AppTheme.blueText
     case .deepseek: AppTheme.blueText
@@ -249,6 +263,7 @@ enum ProviderBrand: String, CaseIterable, Identifiable, Sendable {
   var softColor: Color {
     switch self {
     case .codex: AppTheme.tealSoft
+    case .claude: AppTheme.coralSoft
     case .agy: AppTheme.indigoSoft
     case .gemini: AppTheme.blueSoft
     case .deepseek: AppTheme.blueSoft
@@ -261,6 +276,10 @@ enum ProviderBrand: String, CaseIterable, Identifiable, Sendable {
     case .codex:
       LinearGradient(
         colors: [Color(red: 0.05, green: 0.58, blue: 0.53), Color(red: 0.18, green: 0.83, blue: 0.75)],
+        startPoint: .leading, endPoint: .trailing)
+    case .claude:
+      LinearGradient(
+        colors: [Color(red: 0.85, green: 0.47, blue: 0.34), Color(red: 0.94, green: 0.62, blue: 0.49)],
         startPoint: .leading, endPoint: .trailing)
     case .agy:
       LinearGradient(
@@ -347,10 +366,14 @@ func formatDisplayCosts(
 func title(_ id: String) -> String {
   switch id {
   case "codex": return "Codex"
+  case "claude": return "Claude Code"
   case "agy": return "Antigravity"
   case "deepseek": return "DeepSeek"
   case "web": return "Gemini 网页"
   default:
+    if id.hasPrefix("claude-") {
+      return "Claude Code"
+    }
     if id.hasPrefix("web-") {
       return "Gemini 网页 · 槽位 " + id.dropFirst(4)
     }
@@ -444,6 +467,21 @@ func shortWindowLabel(_ name: String) -> String {
     return last
   }
   return name.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+/// Clean display label for Claude Code quota buckets ("5h", "7d", "Opus 7d", "Sonnet 7d").
+func claudeBucketDisplayLabel(_ name: String, verbose: Bool = false) -> String {
+  let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+  let lower = trimmed.lowercased()
+  let win = shortWindowLabel(trimmed)
+  if lower.contains("opus") { return "Opus \(win)" }
+  if lower.contains("sonnet") { return "Sonnet \(win)" }
+  if verbose {
+    if win == "5h" { return "5h 窗口" }
+    if win == "7d" { return "7d 周额度" }
+    return "\(win) 窗口"
+  }
+  return win
 }
 
 /// Clean popover single-line label for Antigravity buckets ("Gemini 5h", "Gemini 7d", "Claude 5h", "Claude 7d").
@@ -574,12 +612,13 @@ struct DeepSeekBalanceInfo: Sendable {
 // MARK: - Reusable Micro Components
 
 enum BadgeTone {
-  case neutral, teal, indigo, blue, green, amber, red
+  case neutral, teal, coral, indigo, blue, green, amber, red
 
   var fg: Color {
     switch self {
     case .neutral: AppTheme.textSecondary
     case .teal: AppTheme.tealText
+    case .coral: AppTheme.coralText
     case .indigo: AppTheme.indigoText
     case .blue: AppTheme.blueText
     case .green: AppTheme.greenText
@@ -592,6 +631,7 @@ enum BadgeTone {
     switch self {
     case .neutral: AppTheme.segmentTrack
     case .teal: AppTheme.tealSoft
+    case .coral: AppTheme.coralSoft
     case .indigo: AppTheme.indigoSoft
     case .blue: AppTheme.blueSoft
     case .green: AppTheme.greenSoft
@@ -604,6 +644,7 @@ enum BadgeTone {
     switch self {
     case .neutral: AppTheme.border
     case .teal: AppTheme.teal.opacity(0.32)
+    case .coral: AppTheme.coral.opacity(0.35)
     case .indigo: AppTheme.indigo.opacity(0.32)
     case .blue: AppTheme.accent.opacity(0.32)
     case .green: AppTheme.green.opacity(0.32)
@@ -788,10 +829,16 @@ struct SurfaceCard<Content: View>: View {
   var cornerRadius: CGFloat = 11
   var background: Color = AppTheme.surface
   var border: Color = AppTheme.border
+  var fillHeight: Bool = false
   @ViewBuilder var content: () -> Content
 
   var body: some View {
     content()
+      .frame(
+        maxWidth: fillHeight ? .infinity : nil,
+        maxHeight: fillHeight ? .infinity : nil,
+        alignment: .topLeading
+      )
       .padding(padding)
       .background(background, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
       .overlay(

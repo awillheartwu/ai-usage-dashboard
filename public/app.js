@@ -24,6 +24,7 @@ const state = {
 
 const PROVIDER_LABELS = {
   codex: 'Codex',
+  claude: 'Claude Code',
   deepseek: 'DeepSeek',
   antigravity: '反重力',
   other: '其他',
@@ -198,6 +199,7 @@ function statusBadge(code) {
 function quotaHeader(title, providerClass, options) {
   const opts = options || {};
   const plan = opts.plan ? '<span class="badge">' + esc(opts.plan) + '</span>' : '';
+  const extraBadges = Array.isArray(opts.badges) ? opts.badges.join('') : '';
   const stale = opts.stale
     ? '<span class="badge warn" title="观测时间较早，等待数据源刷新">缓存</span>'
     : '';
@@ -208,7 +210,7 @@ function quotaHeader(title, providerClass, options) {
     : '';
   return '<div class="quota-head">' +
     '<div class="quota-title"><span class="quota-mark ' + providerClass + '"></span><h3>' +
-    esc(title) + '</h3>' + plan + '</div>' +
+    esc(title) + '</h3>' + plan + extraBadges + '</div>' +
     '<div class="quota-meta">' + stale + refreshing + observed + '</div>' +
     '</div>';
 }
@@ -269,6 +271,97 @@ function renderCodexQuota(quota, nowMs) {
     html += '<div class="quota-note">' + esc(q.message) + '</div>';
   }
   card.innerHTML = html;
+}
+
+function claudeSourceBadge(source) {
+  if (source === 'ccs-cache') {
+    return '<span class="badge" title="来自 CC Switch 本地只读缓存">CCS 缓存</span>';
+  }
+  if (source === 'claude-cache') {
+    return '<span class="badge" title="来自 ~/.claude.json 本地只读用量缓存">本地缓存</span>';
+  }
+  return '';
+}
+
+function renderClaudeAccountCard(account, quota, nowMs, multiAccount) {
+  const q = quota || {};
+  const windows = Array.isArray(account.windows) ? account.windows : [];
+  const badges = [];
+  if (multiAccount && account.active) {
+    badges.push('<span class="badge live">当前</span>');
+  }
+  const sourceBadge = claudeSourceBadge(account.source);
+  if (sourceBadge) badges.push(sourceBadge);
+  const title = multiAccount
+    ? 'Claude Code · ' + (account.label || account.id)
+    : 'Claude Code';
+  const stale = Boolean(account.stale || q.stale);
+  let html = quotaHeader(title, 'claude', {
+    plan: account.plan || null,
+    badges: badges,
+    observedAt: account.observedAt || q.observedAt,
+    stale: stale,
+  });
+  if (windows.length) {
+    html += '<div class="quota-body">' + windows.map(function (window) {
+      return renderBarRow(
+        window.label || window.id || '额度',
+        window.remainingPercent,
+        quotaSubParts(window.usedPercent, window.resetsAt, nowMs),
+      );
+    }).join('') + '</div>';
+  } else {
+    html += '<div class="quota-empty">' +
+      esc(account.message || q.message || '使用 Claude Code 后自动读取本地额度缓存') + '</div>';
+  }
+  const note = account.message || q.message;
+  if (windows.length && stale && note) {
+    html += '<div class="quota-note">' + esc(note) + '</div>';
+  }
+  return html;
+}
+
+function renderClaudeQuota(quota, nowMs) {
+  const grid = $('quotaGrid');
+  if (!grid) return;
+  const savedScroll = grid.scrollLeft;
+  grid.querySelectorAll('article[data-quota="claude"]').forEach(function (card) {
+    card.remove();
+  });
+  const q = quota || {};
+  const accounts = Array.isArray(q.accounts) ? q.accounts : [];
+  if (!q.configured || (!accounts.length && !q.message)) {
+    grid.scrollLeft = savedScroll;
+    return;
+  }
+  const codexCard = grid.querySelector('article[data-quota="codex"]');
+  const anchor = codexCard ? codexCard.nextSibling : grid.firstChild;
+  const fragment = document.createDocumentFragment();
+  if (accounts.length) {
+    const multi = accounts.length > 1;
+    accounts.forEach(function (account) {
+      const card = document.createElement('article');
+      card.className = 'quota-card';
+      card.dataset.quota = 'claude';
+      if (account.id) card.dataset.claudeAccount = account.id;
+      card.innerHTML = renderClaudeAccountCard(account, q, nowMs, multi);
+      fragment.appendChild(card);
+    });
+  } else {
+    const card = document.createElement('article');
+    card.className = 'quota-card';
+    card.dataset.quota = 'claude';
+    let html = quotaHeader('Claude Code', 'claude', {
+      observedAt: q.observedAt,
+      stale: Boolean(q.stale),
+    });
+    html += '<div class="quota-empty">' +
+      esc(q.message || '使用 Claude Code 后自动读取本地额度缓存') + '</div>';
+    card.innerHTML = html;
+    fragment.appendChild(card);
+  }
+  grid.insertBefore(fragment, anchor);
+  grid.scrollLeft = savedScroll;
 }
 
 function renderDeepSeekQuota(quota) {
@@ -465,16 +558,20 @@ function renderGeminiWebQuota(quota, nowMs) {
 function renderQuotas(quotas, nowMs) {
   const data = quotas || {};
   renderCodexQuota(data.codex, nowMs);
+  renderClaudeQuota(data.claude, nowMs);
   renderDeepSeekQuota(data.deepseek);
   renderAntigravityQuota(data.antigravity, nowMs);
   renderGeminiWebQuota(data.geminiWeb, nowMs);
 }
 
-function renderAccountBar(antigravityQuota) {
+function renderAccountBar(quotas) {
   const bar = $('accountBar');
   if (!bar) return;
-  const accounts = Array.isArray(antigravityQuota?.accounts)
-    ? antigravityQuota.accounts
+  const activeQuota = state.provider === 'antigravity'
+    ? quotas?.antigravity
+    : null;
+  const accounts = Array.isArray(activeQuota?.accounts)
+    ? activeQuota.accounts
     : [];
   state.accounts = accounts;
   if (state.provider !== 'antigravity' || accounts.length <= 1) {
@@ -668,7 +765,7 @@ function render() {
   const dashboard = state.dashboard;
   if (!dashboard) return;
   const nowMs = Date.now();
-  renderAccountBar((dashboard.quotas || {}).antigravity);
+  renderAccountBar(dashboard.quotas || {});
   renderQuotas(dashboard.quotas || {}, nowMs);
   renderSummary(dashboard.summary || {});
   renderModels(dashboard.models || []);

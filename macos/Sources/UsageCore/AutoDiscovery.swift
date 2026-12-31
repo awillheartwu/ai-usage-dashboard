@@ -6,6 +6,11 @@ public struct LocalConfig: Sendable {
     public let id, label: String
     let managerHash, ccHash, provider, hash: String?
   }
+  public struct ClaudeAccount: Sendable, Equatable {
+    public let id, label: String
+    public let accountUuidHash, emailHash, ccSwitchLocalIdHash: String?
+  }
+  public var claudeAccounts = [ClaudeAccount]()
   public let url: URL?
   public var accounts = [Account]()
   public var slots = [Int: Account]()
@@ -72,6 +77,18 @@ public struct LocalConfig: Sendable {
           managerHash: accountHash(item["managerAccountId"]),
           ccHash: accountHash(item["ccSwitchAccountId"]),
           provider: safe(item["t3ProviderId"]), hash: safe(item["emailHash"])?.lowercased())
+      }
+      func validHash(_ raw: Any?) -> String? {
+        guard let s = safe(raw), s.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { return nil }
+        return s
+      }
+      for item in raw["claudeAccounts"] as? [Record] ?? [] {
+        guard let a = account(item), Claude.safeName(a.id),
+          !config.claudeAccounts.contains(where: { $0.id == a.id }) else { continue }
+        config.claudeAccounts.append(ClaudeAccount(
+          id: a.id, label: Claude.safeName(a.label) ? a.label : a.id,
+          accountUuidHash: validHash(item["accountUuidHash"]), emailHash: validHash(item["emailHash"]),
+          ccSwitchLocalIdHash: accountHash(item["ccSwitchLocalId"])))
       }
       for item in raw["antigravityAccounts"] as? [Record] ?? [] {
         if let a = account(item), !config.accounts.contains(where: { $0.id == a.id }) {

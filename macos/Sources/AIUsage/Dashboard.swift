@@ -34,7 +34,7 @@ struct Snapshot: Codable {
   }
 }
 struct Preferences: Codable {
-  var sources: Set<String> = ["codex", "agy"]
+  var sources: Set<String> = ["codex", "agy", "claude"]
   var selected = "codex", window = "", menuMode = 1
   var used = false, alerts = false, threshold = 15.0
   var slots: Set<Int> = []
@@ -51,9 +51,11 @@ struct Preferences: Codable {
   var autoDiscoverConfig: Bool = true
   var showQuotaRail: Bool = true
   var activeAgyAccount: String = ""
+  var activeClaudeAccount: String = ""
   var customConfigPath: URL? = nil
   var pageSize: Int = 50
   var seededConfig: String?
+  var claudeAutoSeeded: Bool = false
   var appearance: String = "system"
   var uiScale: UIScale = .standard
   var t3AgyLive = false
@@ -65,27 +67,30 @@ struct Preferences: Codable {
   var retentionDays: Int = 180
   var popoverShowAllAgyAccounts: Bool = false
   var codexIntervalMinutes: Int = 5
+  var claudeIntervalMinutes: Int = 5
   var agyIntervalMinutes: Int = 10
   var deepseekIntervalMinutes: Int = 15
   var geminiWebIntervalMinutes: Int = 30
   var showAllPricingModels: Bool = false
   var remoteHosts: [RemoteHostConfig] = []
+  var hiddenProviders: Set<String> = []
 
   enum CodingKeys: String, CodingKey {
     case sources, selected, window, menuMode, used, alerts, threshold, slots, folders, managers,
       prices, cachedWeb, mapping, bindings, menuProviders, menuDisplayMode, geminiMode,
-      geminiChromeProfile, autoDiscoverConfig, showQuotaRail, activeAgyAccount, customConfigPath,
-      pageSize, appearance, seededConfig, uiScale, t3AgyLive, enableThirdPartyFallback, autoSupplementHistory,
-      displayCurrency, manualUsdToCnyRate, autoSyncPricingAndFX, retentionDays,
-      popoverShowAllAgyAccounts, codexIntervalMinutes, agyIntervalMinutes, deepseekIntervalMinutes,
-      geminiWebIntervalMinutes, showAllPricingModels, remoteHosts
+      geminiChromeProfile, autoDiscoverConfig, showQuotaRail, activeAgyAccount, activeClaudeAccount,
+      customConfigPath, pageSize, appearance, seededConfig, claudeAutoSeeded, uiScale, t3AgyLive,
+      enableThirdPartyFallback, autoSupplementHistory, displayCurrency, manualUsdToCnyRate,
+      autoSyncPricingAndFX, retentionDays, popoverShowAllAgyAccounts, codexIntervalMinutes,
+      claudeIntervalMinutes, agyIntervalMinutes, deepseekIntervalMinutes, geminiWebIntervalMinutes,
+      showAllPricingModels, remoteHosts, hiddenProviders
   }
 
   init() {}
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
-    sources = try c.decodeIfPresent(Set<String>.self, forKey: .sources) ?? ["codex", "agy"]
+    sources = try c.decodeIfPresent(Set<String>.self, forKey: .sources) ?? ["codex", "agy", "claude"]
     selected = try c.decodeIfPresent(String.self, forKey: .selected) ?? "codex"
     window = try c.decodeIfPresent(String.self, forKey: .window) ?? ""
     menuMode = try c.decodeIfPresent(Int.self, forKey: .menuMode) ?? 1
@@ -111,9 +116,11 @@ struct Preferences: Codable {
     autoDiscoverConfig = try c.decodeIfPresent(Bool.self, forKey: .autoDiscoverConfig) ?? true
     showQuotaRail = try c.decodeIfPresent(Bool.self, forKey: .showQuotaRail) ?? true
     activeAgyAccount = try c.decodeIfPresent(String.self, forKey: .activeAgyAccount) ?? ""
+    activeClaudeAccount = try c.decodeIfPresent(String.self, forKey: .activeClaudeAccount) ?? ""
     customConfigPath = try c.decodeIfPresent(URL.self, forKey: .customConfigPath)
     pageSize = try c.decodeIfPresent(Int.self, forKey: .pageSize) ?? 50
     seededConfig = try c.decodeIfPresent(String.self, forKey: .seededConfig)
+    claudeAutoSeeded = try c.decodeIfPresent(Bool.self, forKey: .claudeAutoSeeded) ?? false
     appearance = try c.decodeIfPresent(String.self, forKey: .appearance) ?? "system"
     uiScale = try c.decodeIfPresent(UIScale.self, forKey: .uiScale) ?? .standard
     t3AgyLive = try c.decodeIfPresent(Bool.self, forKey: .t3AgyLive) ?? false
@@ -132,6 +139,8 @@ struct Preferences: Codable {
       try c.decodeIfPresent(Bool.self, forKey: .popoverShowAllAgyAccounts) ?? false
     codexIntervalMinutes =
       max(2, try c.decodeIfPresent(Int.self, forKey: .codexIntervalMinutes) ?? 5)
+    claudeIntervalMinutes =
+      max(2, try c.decodeIfPresent(Int.self, forKey: .claudeIntervalMinutes) ?? 5)
     agyIntervalMinutes =
       max(5, try c.decodeIfPresent(Int.self, forKey: .agyIntervalMinutes) ?? 10)
     deepseekIntervalMinutes =
@@ -141,6 +150,7 @@ struct Preferences: Codable {
     showAllPricingModels =
       try c.decodeIfPresent(Bool.self, forKey: .showAllPricingModels) ?? false
     remoteHosts = try c.decodeIfPresent([RemoteHostConfig].self, forKey: .remoteHosts) ?? []
+    hiddenProviders = try c.decodeIfPresent(Set<String>.self, forKey: .hiddenProviders) ?? []
   }
 }
 enum SectionID: String, CaseIterable, Identifiable {
@@ -215,7 +225,52 @@ enum SectionID: String, CaseIterable, Identifiable {
         attempts["deepseek"] = nil
         active.remove("deepseek")
       }
-      guard persistsPreferences else { return }
+      if oldValue.sources.contains("claude") != prefs.sources.contains("claude") {
+        claudeGeneration &+= 1
+        attempts["claude"] = nil
+        active.remove("claude")
+        if !prefs.sources.contains("claude") { rawClaudeSnapshots = nil }
+      }
+      let hiddenChanged = oldValue.hiddenProviders != prefs.hiddenProviders
+      if hiddenChanged {
+        let newlyHidden = prefs.hiddenProviders.subtracting(oldValue.hiddenProviders)
+        if newlyHidden.contains("agy") { resetT3() }
+        if newlyHidden.contains("claude") {
+          claudeGeneration &+= 1
+          rawClaudeSnapshots = nil
+        }
+        for key in newlyHidden {
+          let idsToClear: [String] =
+            key == "gemini"
+            ? Set(attempts.keys).union(active).union(errors.keys).filter { $0.hasPrefix("web-") }
+            : [key]
+          for id in idsToClear {
+            attempts[id] = nil
+            active.remove(id)
+            errors[id] = nil
+            failures[id] = nil
+            blocked.remove(id)
+          }
+        }
+        if !provider.isEmpty && excludedEventProviders.contains(provider) {
+          provider = ""
+          account = ""
+          model = ""
+        }
+        ensureSelection()
+      }
+      guard persistsPreferences else {
+        if hiddenChanged { recomputeAnalyticsFromMemory() }
+        return
+      }
+      if started && hiddenChanged {
+        let newlyShown = oldValue.hiddenProviders.subtracting(prefs.hiddenProviders)
+        publish()
+        Task {
+          await reload()
+          if !newlyShown.isEmpty { refresh(manual: false) }
+        }
+      }
       if started && (fallbackChanged || supplementChanged) {
         publish()
         Task {
@@ -351,6 +406,8 @@ enum SectionID: String, CaseIterable, Identifiable {
   @ObservationIgnored private var config: LocalConfig?
   @ObservationIgnored private var webSnapshots = [Quota]()
   @ObservationIgnored private var rawSnapshots: [Quota]?
+  @ObservationIgnored private var rawClaudeSnapshots: [Quota]?
+  @ObservationIgnored private var claudeGeneration: UInt64 = 0
   @ObservationIgnored private var snapshots = [Quota]()
   @ObservationIgnored private var cachedSortedEvents = [Event]()
   @ObservationIgnored private var lastRollingReload = Date.distantPast
@@ -362,6 +419,10 @@ enum SectionID: String, CaseIterable, Identifiable {
 
   @ObservationIgnored private var poolTask: Task<OpenCodexFallback?, Never>?
   @ObservationIgnored private var historyStamps = [URL: [FileStamp]]()
+
+  nonisolated private static func isClaude(_ q: Quota) -> Bool {
+    q.id == "claude" || q.id.hasPrefix("claude-")
+  }
 
   nonisolated private static func isLiveAGY(_ q: Quota) -> Bool {
     isAGY(q) && (q.id == "agy" || q.sourceTag == "实时 CLI" || q.sourceTag == T3AgyQuota.tag)
@@ -386,8 +447,9 @@ enum SectionID: String, CaseIterable, Identifiable {
       prefs.autoDiscoverConfig
       ? LocalConfig.discover(home: home, custom: prefs.customConfigPath) : nil
     discoveredConfigPath = config?.url?.path
-    if let config, let path = discoveredConfigPath, prefs.seededConfig != path {
-      var updated = prefs
+    var updated = prefs
+    var changed = false
+    if let config, let path = discoveredConfigPath, updated.seededConfig != path {
       updated.seededConfig = path
       if let profile = config.profile { updated.geminiChromeProfile = profile }
       // Respect existing WebKit consent: only seed Chrome slots automatically when user is not
@@ -395,25 +457,79 @@ enum SectionID: String, CaseIterable, Identifiable {
       if updated.geminiMode == .chromeAuto, config.mode == .chromeAuto, updated.slots.isEmpty {
         updated.slots.formUnion(config.slots.keys)
       }
-      prefs = updated
+      changed = true
+    }
+    if !updated.claudeAutoSeeded {
+      let fm = FileManager.default
+      let hasClaudeConfig = !(config?.claudeAccounts.isEmpty ?? true)
+      let hasClaudeLocal =
+        fm.fileExists(atPath: home.appendingPathComponent(".claude.json").path)
+        || fm.fileExists(atPath: home.appendingPathComponent(".claude/projects").path)
+      if hasClaudeConfig || hasClaudeLocal {
+        updated.sources.insert("claude")
+        updated.claudeAutoSeeded = true
+        changed = true
+      }
+    }
+    if changed { prefs = updated }
+  }
+  static let allProviderModules:
+    [(key: String, label: String, shortLabel: String, brand: ProviderBrand, eventProvider: String?)] = [
+      ("codex", "Codex", "Codex", .codex, "Codex"),
+      ("claude", "Claude Code", "Claude", .claude, "Claude Code"),
+      ("agy", "Antigravity", "AGY", .agy, "Antigravity"),
+      ("gemini", "Gemini 网页", "Gemini", .gemini, nil),
+      ("deepseek", "DeepSeek", "DeepSeek", .deepseek, "DeepSeek"),
+    ]
+
+  func isProviderVisible(_ key: String) -> Bool {
+    let normalized = key == "web" ? "gemini" : key
+    return !prefs.hiddenProviders.contains(normalized)
+  }
+
+  func setProviderVisible(_ key: String, _ visible: Bool) {
+    let normalized = key == "web" ? "gemini" : key
+    if visible {
+      prefs.hiddenProviders.remove(normalized)
+    } else {
+      prefs.hiddenProviders.insert(normalized)
     }
   }
+
+  var excludedEventProviders: Set<String> {
+    Set(
+      Self.allProviderModules.compactMap { mod in
+        prefs.hiddenProviders.contains(mod.key) ? mod.eventProvider : nil
+      }
+    )
+  }
+
+  var hiddenProviderLabels: [String] {
+    Self.allProviderModules.compactMap { mod in
+      prefs.hiddenProviders.contains(mod.key) ? mod.label : nil
+    }
+  }
+
   var enabled: [String] {
-    ["codex", "deepseek", "agy"].filter { prefs.sources.contains($0) }
-      + prefs.slots.sorted().map { "web-\($0)" }
+    ["codex", "claude", "deepseek", "agy"].filter {
+      prefs.sources.contains($0) && isProviderVisible($0)
+    } + (isProviderVisible("gemini") ? prefs.slots.sorted().map { "web-\($0)" } : [])
   }
   var visible: [Quota] {
     var ids = enabled
-    if prefs.enableThirdPartyFallback && !ids.contains("deepseek"),
+    if isProviderVisible("deepseek") && prefs.enableThirdPartyFallback && !ids.contains("deepseek"),
       quotas.contains(where: { $0.id == "deepseek" && $0.sourceTag == OpenCodexFallback.tag })
     {
       ids.append("deepseek")
     }
-    return ids.flatMap { id in
+    let primary = ids.flatMap { id in
       quotas.filter {
-        $0.id == id || (id == "agy" && ($0.id.hasPrefix("agy-") || $0.id.hasPrefix("manager-")))
+        $0.id == id
+          || (id == "claude" && Self.isClaude($0))
+          || (id == "agy" && ($0.id.hasPrefix("agy-") || $0.id.hasPrefix("manager-")))
       }
-    } + quotas.filter { $0.id.hasPrefix("cache-") }
+    }
+    return primary + (isProviderVisible("gemini") ? quotas.filter { $0.id.hasPrefix("cache-") } : [])
   }
   var selected: Bucket? {
     let q = visible.first { $0.id == prefs.selected }
@@ -433,6 +549,9 @@ enum SectionID: String, CaseIterable, Identifiable {
   }
   var codexQuota: Quota? {
     visible.first { $0.id == "codex" }
+  }
+  var claudeAccountQuotas: [Quota] {
+    visible.filter { Self.isClaude($0) }
   }
   var deepSeekQuota: Quota? {
     visible.first { $0.id == "deepseek" }
@@ -499,14 +618,19 @@ enum SectionID: String, CaseIterable, Identifiable {
     let hasLiveAGY = visible.contains {
       Self.isLiveAGY($0)
     }
+    let hasClaude = visible.contains {
+      Self.isClaude($0)
+    }
     let missingEnabled = ids.filter { id in
       if id == "agy" { return !hasLiveAGY }
+      if id == "claude" { return !hasClaude }
       return !visible.contains { $0.id == id }
     }.count
     let total = visible.count + missingEnabled
     let healthy = visible.filter { q in
       guard !q.isStale else { return false }
       if errors[q.id] != nil { return false }
+      if Self.isClaude(q) && errors["claude"] != nil { return false }
       if Self.isAGY(q) && (q.sourceTag == "实时 CLI" || q.id == "agy") && errors["agy"] != nil {
         return false
       }
@@ -515,8 +639,10 @@ enum SectionID: String, CaseIterable, Identifiable {
     return (healthy, total)
   }
   var filtered: [Event] {
-    events.filter {
-      (provider.isEmpty || provider == $0.provider) && (model.isEmpty || model == $0.model)
+    let excluded = excludedEventProviders
+    return events.filter {
+      !excluded.contains($0.provider)
+        && (provider.isEmpty || provider == $0.provider) && (model.isEmpty || model == $0.model)
         && (account.isEmpty || account == ($0.account ?? "未知"))
         && (hostFilter.isEmpty
           || (hostFilter == Event.localHostFilter ? ($0.host ?? "").isEmpty : $0.host == hostFilter))
@@ -704,7 +830,10 @@ enum SectionID: String, CaseIterable, Identifiable {
   func interval(_ id: String) -> Double {
     switch id {
     case "codex": Double(max(2, prefs.codexIntervalMinutes)) * 60.0
-    case "agy": Double(max(5, prefs.agyIntervalMinutes)) * 60.0
+    case let s where s == "claude" || s.hasPrefix("claude-"):
+      Double(max(2, prefs.claudeIntervalMinutes)) * 60.0
+    case let s where s == "agy" || s.hasPrefix("agy-") || s.hasPrefix("manager-"):
+      Double(max(5, prefs.agyIntervalMinutes)) * 60.0
     case "deepseek": Double(max(5, prefs.deepseekIntervalMinutes)) * 60.0
     default: Double(max(10, prefs.geminiWebIntervalMinutes)) * 60.0
     }
@@ -713,7 +842,9 @@ enum SectionID: String, CaseIterable, Identifiable {
     if manual { Task { await scan() } }
     var ids = enabled
     let fallback = prefs.enableThirdPartyFallback
-    if fallback && !ids.contains("deepseek") { ids.append("deepseek") }
+    if fallback && isProviderVisible("deepseek") && !ids.contains("deepseek") {
+      ids.append("deepseek")
+    }
     var shared: Task<OpenCodexFallback?, Never>?
     func pool() async -> OpenCodexFallback? {
       guard fallback, prefs.enableThirdPartyFallback else { return nil }
@@ -736,7 +867,14 @@ enum SectionID: String, CaseIterable, Identifiable {
     }
     for id in ids where !active.contains(id) {
       let probe = fallback && id == "deepseek"
-      let last = attempts[id] ?? (probe ? nil : quotas.first { $0.id == id }?.time) ?? .distantPast
+      let last =
+        attempts[id]
+        ?? (probe
+          ? nil
+          : (id == "claude"
+            ? quotas.filter { Self.isClaude($0) }.map(\.time).max()
+            : quotas.first { $0.id == id }?.time))
+        ?? .distantPast
       let wait = interval(id) * pow(2.0, Double(min(3, failures[id] ?? 0)))
       guard manual || (!blocked.contains(id) && Date().timeIntervalSince(last) >= wait) else {
         continue
@@ -757,6 +895,52 @@ enum SectionID: String, CaseIterable, Identifiable {
               guard attempts[id] == attempt, let cached = await pool()?.codex else { throw error }
               q = cached
             }
+          case "claude":
+            let base = home
+            let detected = config
+            claudeGeneration &+= 1
+            let claudeGen = claudeGeneration
+            var values = await Task.detached {
+              ClaudeQuota.read(home: base, config: detected)
+            }.value
+            guard attempts[id] == attempt, cacheGeneration == gen,
+              claudeGeneration == claudeGen, prefs.sources.contains("claude")
+            else { return }
+            if !values.isEmpty {
+              let raw = values
+              if let store { values = try await store.observeBatch(values) }
+              guard attempts[id] == attempt, cacheGeneration == gen,
+                claudeGeneration == claudeGen, prefs.sources.contains("claude")
+              else { return }
+              rawClaudeSnapshots = raw
+              let previous = quotas
+              let updated = quotas.filter { !Self.isClaude($0) } + values
+              let changed = updated != quotas
+              if changed { quotas = updated }
+              ensureSelection()
+              errors[id] = nil
+              failures[id] = 0
+              blocked.remove(id)
+              if changed { await save() }
+              if prefs.alerts {
+                for value in values where attempts[id] == attempt {
+                  await Alerts.send(
+                    value, previous: previous.first { $0.id == value.id },
+                    threshold: prefs.threshold)
+                }
+              }
+            } else {
+              rawClaudeSnapshots = nil
+              let updated = quotas.filter { !Self.isClaude($0) }
+              let changed = updated != quotas
+              if changed { quotas = updated }
+              ensureSelection()
+              errors[id] = nil
+              failures[id] = 0
+              blocked.remove(id)
+              if changed { await save() }
+            }
+            return
           case "agy":
             if prefs.t3AgyLive, try await refreshT3(attempt: attempt, generation: gen) { return }
             q = try await LiveQuota.agy()
@@ -944,6 +1128,25 @@ enum SectionID: String, CaseIterable, Identifiable {
       guard isMainWindowOpen, gen == cacheGeneration, rev == forecastRevision else { return }
       next["codex"] = updated
     }
+
+    // Exact single-pool Claude Code token-per-percent calibration.
+    if claudeAccountQuotas.count == 1,
+      let claudeQ = claudeAccountQuotas.first,
+      let list = next[claudeQ.id]
+    {
+      var updated = list
+      for i in updated.indices where updated[i].segmentDrop >= 3.0 {
+        guard let segStart = updated[i].segmentStart, claudeQ.time > segStart else { continue }
+        if let tokens = try? await store.weightedTokens(
+          provider: "Claude Code", from: segStart, to: claudeQ.time),
+          tokens > 0
+        {
+          updated[i].weightedTokensPerPercent = tokens / updated[i].segmentDrop
+        }
+      }
+      guard isMainWindowOpen, gen == cacheGeneration, rev == forecastRevision else { return }
+      next[claudeQ.id] = updated
+    }
     quotaForecasts = next
   }
 
@@ -1089,13 +1292,55 @@ enum SectionID: String, CaseIterable, Identifiable {
         webSnapshots = scanned.filter { cacheIDs.contains($0.id) }
       }
       guard cacheGeneration == gen else { return }
+      var claudeValues: [Quota] = []
+      var replaceClaudeQuotas = false
+      if prefs.sources.contains("claude") && isProviderVisible("claude") {
+        claudeGeneration &+= 1
+        let claudeGen = claudeGeneration
+        let rawClaude = await Task.detached {
+          ClaudeQuota.read(home: base, config: detected)
+        }.value
+        guard cacheGeneration == gen else { return }
+        if claudeGeneration == claudeGen, prefs.sources.contains("claude") {
+          replaceClaudeQuotas = true
+          if !rawClaude.isEmpty {
+            if rawClaudeSnapshots != rawClaude {
+              if let observed = try? await store.observeBatch(rawClaude) {
+                guard cacheGeneration == gen else { return }
+                if claudeGeneration == claudeGen, prefs.sources.contains("claude") {
+                  rawClaudeSnapshots = rawClaude
+                  claudeValues = observed
+                } else {
+                  replaceClaudeQuotas = false
+                }
+              } else {
+                rawClaudeSnapshots = nil
+                claudeValues = rawClaude
+              }
+            } else {
+              let existing = quotas.filter { Self.isClaude($0) }
+              claudeValues = existing.isEmpty ? rawClaude : existing
+            }
+          } else {
+            rawClaudeSnapshots = nil
+          }
+          if replaceClaudeQuotas { errors["claude"] = nil }
+        }
+      }
+      guard cacheGeneration == gen else { return }
       let live = quotas.filter { Self.isLiveAGY($0) }
       let group = mergedAGY(live)
-      let next =
-        quotas.filter { !Self.isAGY($0) && !$0.id.hasPrefix("cache-") } + group + webSnapshots
+      let baseQuotas = quotas.filter {
+        !Self.isAGY($0) && !$0.id.hasPrefix("cache-")
+          && (!replaceClaudeQuotas || !Self.isClaude($0))
+      }
+      let next = baseQuotas + claudeValues + group + webSnapshots
       let changed = next != quotas
       if changed { quotas = next }
       ensureSelection()
+      if changed && replaceClaudeQuotas && claudeValues.isEmpty {
+        try? await store.persist(visible)
+      }
       if changed && isMainWindowOpen {
         await refreshForecasts()
       }
@@ -1105,17 +1350,27 @@ enum SectionID: String, CaseIterable, Identifiable {
         publish()
       }
       let roots = [
-        ".codex/sessions", ".gemini/antigravity/conversations",
+        ".codex/sessions", ".claude/projects", ".claude.json", ".cc-switch/claude-accounts",
+        ".gemini/antigravity/conversations",
         ".gemini/antigravity-cli/conversations",
       ].map { home.appendingPathComponent($0) }
       let files = await store.recent
-      let paths = Set(
+      let existingPaths = Set(
         (roots + files + prefs.folders).map { $0.standardizedFileURL.path }.filter {
           FileManager.default.fileExists(atPath: $0)
         })
-      if paths != watched {
-        watched = paths
-        watching.refresh(paths.map { URL(fileURLWithPath: $0) }) { [weak self] in
+      let claudeJsonPath = home.appendingPathComponent(".claude.json").standardizedFileURL.path
+      let watchKeys = Set(existingPaths.map { path in
+        if path == claudeJsonPath,
+          let inode = (try? FileManager.default.attributesOfItem(atPath: path)[.systemFileNumber]) as? UInt64
+        {
+          return "\(path)#\(inode)"
+        }
+        return path
+      })
+      if watchKeys != watched {
+        watched = watchKeys
+        watching.refresh(existingPaths.map { URL(fileURLWithPath: $0) }) { [weak self] in
           Task { @MainActor in self?.scheduleScan() }
         }
       }
@@ -1214,6 +1469,7 @@ enum SectionID: String, CaseIterable, Identifiable {
     let curSortAsc = sortAscending
     let curPage = page
     let curPageSize = prefs.pageSize
+    let excluded = excludedEventProviders
 
     if let models = try? await store.usedModels(), revision == stamp {
       usedModelNames = Set(models)
@@ -1221,7 +1477,8 @@ enum SectionID: String, CaseIterable, Identifiable {
     guard revision == stamp else { return }
     do {
       let todaySnap = try await store.todayAnalytics(
-        from: day, to: tomorrow, prices: prices, bindings: bindings, hints: currentHints)
+        from: day, to: tomorrow, prices: prices, excludedProviders: excluded,
+        bindings: bindings, hints: currentHints)
       guard revision == stamp else { return }
       todaySummary = todaySnap.summary
       todayProviders = todaySnap.providers
@@ -1230,15 +1487,17 @@ enum SectionID: String, CaseIterable, Identifiable {
 
       // Zero-allocation SQLite streaming: never materialize 65k Event structs in Dashboard RAM.
       let opts = try await store.filterOptions(
-        from: from, to: to, bindings: bindings, hints: currentHints)
-      let hostList = try await store.hosts(from: from, to: to)
+        from: from, to: to, excludedProviders: excluded, bindings: bindings, hints: currentHints)
+      let hostList = try await store.hosts(from: from, to: to, excludedProviders: excluded)
       let rangeSnap = try await store.analytics(
         from: from, to: to, range: curRange,
         provider: curProvider, model: curModel, account: curAccount, host: curHost,
+        excludedProviders: excluded,
         bindings: bindings, hints: currentHints, prices: prices)
       let reqPage = try await store.requestsPage(
         from: from, to: to,
         provider: curProvider, model: curModel, account: curAccount, host: curHost,
+        excludedProviders: excluded,
         sortKey: curSortKey, ascending: curSortAsc, page: curPage, pageSize: curPageSize,
         bindings: bindings, hints: currentHints)
       guard revision == stamp, isMainWindowOpen else { return }
@@ -1424,16 +1683,19 @@ enum SectionID: String, CaseIterable, Identifiable {
     let bindings = prefs.bindings
     let currentHints = hints
     let prices = effectivePrices
+    let excluded = excludedEventProviders
     filterTask = Task {
       do {
         let rangeSnap = try await store.analytics(
           from: from, to: to, range: curRange,
           provider: curProvider, model: curModel, account: curAccount, host: curHost,
+          excludedProviders: excluded,
           bindings: bindings, hints: currentHints, prices: prices)
         guard !Task.isCancelled, rev == filterRevision else { return }
         let reqPage = try await store.requestsPage(
           from: from, to: to,
           provider: curProvider, model: curModel, account: curAccount, host: curHost,
+          excludedProviders: excluded,
           sortKey: curSortKey, ascending: curSortAsc, page: 0, pageSize: curPageSize,
           bindings: bindings, hints: currentHints)
         guard !Task.isCancelled, isMainWindowOpen, rev == filterRevision else { return }
@@ -1474,11 +1736,13 @@ enum SectionID: String, CaseIterable, Identifiable {
     let curPageSize = prefs.pageSize
     let bindings = prefs.bindings
     let currentHints = hints
+    let excluded = excludedEventProviders
     pageTask = Task {
       do {
         let reqPage = try await store.requestsPage(
           from: from, to: to,
           provider: curProvider, model: curModel, account: curAccount, host: curHost,
+          excludedProviders: excluded,
           sortKey: curSortKey, ascending: curSortAsc, page: curPage, pageSize: curPageSize,
           bindings: bindings, hints: currentHints)
         guard !Task.isCancelled, isMainWindowOpen, rev == pageRevision else { return }
@@ -1614,6 +1878,7 @@ enum SectionID: String, CaseIterable, Identifiable {
   func clearLocalCache() async {
     resetT3()
     cacheGeneration &+= 1
+    claudeGeneration &+= 1
     forecastRevision &+= 1
     quotaForecasts = [:]
     activityProfiles = [:]
@@ -1627,6 +1892,7 @@ enum SectionID: String, CaseIterable, Identifiable {
     blocked.removeAll()
     errors.removeAll()
     rawSnapshots = nil
+    rawClaudeSnapshots = nil
     snapshots.removeAll()
     webSnapshots.removeAll()
     quotas.removeAll()
@@ -1651,6 +1917,9 @@ enum SectionID: String, CaseIterable, Identifiable {
   }
 
   func setSource(_ id: String, enabled isOn: Bool) {
+    if id == "claude" {
+      prefs.claudeAutoSeeded = true
+    }
     if isOn {
       prefs.sources.insert(id)
       blocked.remove(id)
@@ -1687,17 +1956,20 @@ enum SectionID: String, CaseIterable, Identifiable {
       return
     }
     let prices = effectivePrices
+    let excluded = excludedEventProviders
     guard isMainWindowOpen || !today.isEmpty || !events.isEmpty else { return }
-    let todaySnap = AnalyticsSnapshot.compute(events: today, range: .day1, prices: prices)
+    let visibleToday = today.filter { !excluded.contains($0.provider) }
+    let todaySnap = AnalyticsSnapshot.compute(events: visibleToday, range: .day1, prices: prices)
     todaySummary = todaySnap.summary
     todayProviders = todaySnap.providers
     todayPerf = todaySnap.perf
 
     guard isMainWindowOpen || !events.isEmpty else { return }
+    let visibleEvents = events.filter { !excluded.contains($0.provider) }
     let allAccounts = Set(
-      events.filter { $0.provider == "Antigravity" }.map { $0.account ?? "未知" })
-    let allModels = Set(events.map(\.model))
-    let allHosts = Set(events.compactMap { ($0.host?.isEmpty == false) ? $0.host : nil })
+      visibleEvents.filter { $0.provider == "Antigravity" }.map { $0.account ?? "未知" })
+    let allModels = Set(visibleEvents.map(\.model))
+    let allHosts = Set(visibleEvents.compactMap { ($0.host?.isEmpty == false) ? $0.host : nil })
     availableAccounts = orderedAccounts(allAccounts)
     availableModels = allModels.sorted()
     availableHosts = allHosts.sorted()

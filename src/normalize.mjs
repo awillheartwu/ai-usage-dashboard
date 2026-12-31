@@ -35,6 +35,7 @@ function timestampMs(value) {
 
 export function canonicalProvider(rawProvider) {
   const raw = String(rawProvider ?? "").trim().toLowerCase();
+  if (["claude", "claude code", "anthropic"].includes(raw)) return "claude";
   if (raw === "openai") return "codex";
   if (raw === "deepseek" || raw === "ds4") return "deepseek";
   if (raw === "antigravity" || raw === "agy" || raw === "google-antigravity") {
@@ -45,6 +46,8 @@ export function canonicalProvider(rawProvider) {
 
 export function providerLabel(provider) {
   switch (provider) {
+    case "claude":
+      return "Claude Code";
     case "codex":
       return "Codex";
     case "deepseek":

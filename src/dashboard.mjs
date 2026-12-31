@@ -30,6 +30,17 @@ function mergeModels(...groups) {
     });
 }
 
+function mergeProviders(...groups) {
+  const map = new Map();
+  for (const row of groups.flat().filter(Boolean)) {
+    const key = row.provider;
+    if (!key) continue;
+    const prev = map.get(key);
+    map.set(key, prev ? { provider: key, ...combineSummaries(prev, row) } : { provider: key, ...combineSummaries(row) });
+  }
+  return [...map.values()].sort((a, b) => b.requests - a.requests);
+}
+
 function sourceStatusLabel(status) {
   if (status === "ok") return "ok";
   if (status === "degraded" || status === "stale") return "degraded";
@@ -57,8 +68,12 @@ export class DashboardService {
     antigravityAccounts = null,
     antigravityManager = null,
     geminiWebQuota = null,
+    claudeUsage = null,
+    claudeQuota = null,
   }) {
     this.config = config;
+    this.claudeUsage = claudeUsage;
+    this.claudeQuota = claudeQuota;
     this.opencodex = opencodex;
     this.antigravityUsage = antigravityUsage;
     this.antigravityQuota = antigravityQuota;
@@ -66,6 +81,20 @@ export class DashboardService {
     this.antigravityManager = antigravityManager;
     this.geminiWebQuota = geminiWebQuota;
     this.refreshInFlight = null;
+  }
+
+  #claudeSources(quota) {
+    const sources = [];
+    const usage = this.claudeUsage?.getStatus();
+    if (usage?.present || this.claudeUsage?.hasData()) {
+      sources.push({ id: "claude-usage", label: "Claude Code 会话", status: usage.status,
+        complete: usage.status === "ok", updatedAt: usage.updatedAt, message: usage.message });
+    }
+    if (quota?.configured) {
+      sources.push({ id: "claude-quota", label: "Claude Code 额度", status: sourceStatusLabel(quota.status),
+        complete: Boolean(quota.observedAt), updatedAt: quota.observedAt, message: quota.message });
+    }
+    return sources;
   }
 
   getAccountIds() {
@@ -134,8 +163,31 @@ export class DashboardService {
     const openView = opencodexUsage.view;
     const agySummary = agySummaryResult.summary || emptySummary();
     const agyModels = agyModelsResult.models || [];
-    const summary = combineSummaries(openView.summary, agySummary);
-    const models = mergeModels(openView.models || [], agyModels);
+    const claudeQuotaView = this.claudeQuota?.getSnapshot({ now });
+    let openEntriesForDedupe = null;
+    if (this.claudeUsage && providerFilter !== "antigravity" && this.claudeUsage.hasData?.()) {
+      try {
+        openEntriesForDedupe = this.opencodex.queryLogs?.({
+          rangeDef,
+          providerFilter,
+          now,
+          limit: 100000,
+          offset: 0,
+        })?.entries || null;
+      } catch {
+        openEntriesForDedupe = null;
+      }
+    }
+    const claudeView = this.claudeUsage?.getUsageView
+      ? this.claudeUsage.getUsageView(window, providerFilter, now, { excludeEntries: openEntriesForDedupe })
+      : {
+          summary: this.claudeUsage?.getSummary(window, providerFilter, now)?.summary,
+          models: this.claudeUsage?.getModels(window, providerFilter, now)?.models || [],
+          providers: [],
+        };
+    const summary = combineSummaries(openView.summary, agySummary, claudeView?.summary);
+    const models = mergeModels(openView.models || [], agyModels, claudeView?.models || []);
+    const providers = mergeProviders(openView.providers || [], claudeView?.providers || []);
 
     const quotaApiHasError = Boolean(quotaPool.error);
     const opencodexSourceStatus =
@@ -220,6 +272,7 @@ export class DashboardService {
       });
     }
 
+    sources.push(...this.#claudeSources(claudeQuotaView));
     const quotas = {
       codex: codexQuota,
       deepseek: deepseekQuota,
@@ -229,6 +282,8 @@ export class DashboardService {
       quotas.geminiWeb = geminiWebQuotaView;
     }
 
+    if (claudeQuotaView?.configured) quotas.claude = claudeQuotaView;
+
     return {
       serverTime: now,
       range: rangeDef.key,
@@ -236,7 +291,7 @@ export class DashboardService {
       account: accountFilter,
       summary,
       models,
-      providers: openView.providers || [],
+      providers,
       quotas,
       sources,
     };
@@ -285,9 +340,32 @@ export class DashboardService {
       if (agyResult.error) warnings.push(agyResult.error);
     }
 
-    const total = openResult.total + agyResult.total;
+    let claudeExclude = openResult.entries;
+    if (this.claudeUsage && providerFilter !== "antigravity" && openResult.total > openResult.entries.length) {
+      try {
+        claudeExclude = this.opencodex.queryLogs({
+          rangeDef,
+          providerFilter,
+          now,
+          limit: 100000,
+          offset: 0,
+        }).entries;
+      } catch {
+        claudeExclude = openResult.entries;
+      }
+    }
+    const claudeResult = (providerFilter !== "antigravity" && this.claudeUsage?.queryRequests({
+      rangeWindow: rangeWindow(rangeDef, now),
+      providerFilter,
+      limit: needed,
+      offset: 0,
+      now,
+      excludeEntries: claudeExclude,
+    })) || { total: 0, entries: [] };
+    if (claudeResult.error) warnings.push(claudeResult.error);
+    const total = openResult.total + agyResult.total + claudeResult.total;
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
-    const merged = [...openResult.entries, ...agyResult.entries].sort((a, b) => {
+    const merged = [...openResult.entries, ...agyResult.entries, ...claudeResult.entries].sort((a, b) => {
       if (b.ts !== a.ts) return b.ts - a.ts;
       return String(a.source || "").localeCompare(String(b.source || ""));
     });
@@ -336,6 +414,7 @@ export class DashboardService {
       },
       managerSourceEntry(managerSnapshot),
     ];
+    sources.push(...this.#claudeSources(this.claudeQuota?.getStatus(now)));
     if (this.#geminiWebEnabled()) {
       const geminiWebStatus = this.geminiWebQuota.getStatus?.(now)
         || this.geminiWebQuota.getSnapshot({ now, triggerRefresh: false });
@@ -364,13 +443,16 @@ export class DashboardService {
 
   async #performRefresh() {
     this.opencodex.invalidateCaches();
+    this.claudeUsage?.invalidate();
     const refreshTasks = [
       this.opencodex.refreshQuotaPool(),
       this.antigravityQuota.refresh(),
     ];
     const geminiEnabled = this.#geminiWebEnabled();
-    if (geminiEnabled) refreshTasks.push(this.geminiWebQuota.refresh());
-    const [opencodexResult, agyResult, geminiWebResult] = await Promise.allSettled(refreshTasks);
+    refreshTasks.push(geminiEnabled ? this.geminiWebQuota.refresh() : null);
+    const claudeEnabled = this.claudeQuota?.hasConfiguredOrDetected();
+    if (claudeEnabled) refreshTasks.push(this.claudeQuota.refresh());
+    const [opencodexResult, agyResult, geminiWebResult, claudeResult] = await Promise.allSettled(refreshTasks);
 
     const opencodexRefresh = opencodexResult.status === "fulfilled"
       ? opencodexResult.value
@@ -406,6 +488,11 @@ export class DashboardService {
       };
     }
     const failed = [];
+    if (claudeEnabled) {
+      services.claude = claudeResult.status === "fulfilled"
+        ? claudeResult.value : { ok: false, error: "Claude Code 缓存读取失败" };
+      if (!services.claude.ok) failed.push("Claude Code");
+    }
     if (!services.codex.ok) failed.push("Codex");
     if (!services.deepseek.ok) failed.push("DeepSeek");
     if (!services.antigravity.ok) failed.push("反重力");

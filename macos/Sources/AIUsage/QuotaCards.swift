@@ -13,11 +13,29 @@ private func extractPlanBadge(from detail: String) -> String? {
   }.filter { !$0.isEmpty }
   if parts.count >= 2 { return parts.last }
   let lower = detail.lowercased()
+  if lower.contains("max") { return "Max" }
   if lower.contains("pro") { return "Pro" }
   if lower.contains("plus") { return "Plus" }
   if lower.contains("team") { return "Team" }
+  if lower.contains("enterprise") { return "Enterprise" }
   if lower.contains("ultra") { return "Ultra" }
   return nil
+}
+
+private func claudeAccountDisplayName(_ quota: Quota, index: Int) -> String {
+  if let label = quota.accountLabel, !label.isEmpty { return label }
+  if quota.id == "claude" { return "主号" }
+  return "账号 \(index + 1)"
+}
+
+private func claudeSourceTag(_ quota: Quota) -> (text: String, tone: BadgeTone) {
+  if let tag = quota.sourceTag, !tag.isEmpty {
+    if tag == ClaudeQuota.ccsTag || tag.contains("CCS") {
+      return (tag, .blue)
+    }
+    return (tag, .neutral)
+  }
+  return (ClaudeQuota.cacheTag, .neutral)
 }
 
 private func agyAccountDisplayName(_ quota: Quota, index: Int) -> String {
@@ -89,13 +107,14 @@ struct CodexQuotaCard: View {
   @Environment(Dashboard.self) var d
   @Environment(\.uiScaleFactor) private var uiScale
   var compactMode: Bool = false
+  var fillHeight: Bool = false
 
   var body: some View {
     let q = d.codexQuota
     let isLoading = d.active.contains("codex")
     let error = d.errors["codex"]
 
-    SurfaceCard(padding: compactMode ? 12 : 14, cornerRadius: 11) {
+    SurfaceCard(padding: compactMode ? 12 : 14, cornerRadius: 11, fillHeight: fillHeight) {
       VStack(alignment: .leading, spacing: scaled(compactMode ? 9 : 11, factor: uiScale)) {
         HStack(spacing: 8) {
           ProviderLogo(brand: .codex, size: scaled(compactMode ? 18 : 19, factor: uiScale), boxed: true)
@@ -191,6 +210,220 @@ struct CodexQuotaCard: View {
   }
 }
 
+// MARK: - 1.5 Claude Code Quota Card (Single & Multi-Account)
+
+struct ClaudeQuotaCard: View {
+  @Environment(Dashboard.self) var d
+  @Environment(\.uiScaleFactor) private var uiScale
+  var fixedQuota: Quota? = nil
+  var fixedIndex: Int = 0
+  var compactMode: Bool = false
+  var fillHeight: Bool = false
+
+  private var accounts: [Quota] {
+    if let fixedQuota { return [fixedQuota] }
+    return d.claudeAccountQuotas
+  }
+
+  private var selectedAccount: Quota? {
+    if let fixedQuota { return fixedQuota }
+    guard !accounts.isEmpty else { return nil }
+    let target = d.prefs.activeClaudeAccount
+    if !target.isEmpty,
+      let hit = accounts.first(where: {
+        $0.id == target || $0.accountId == target || $0.accountLabel == target
+      })
+    {
+      return hit
+    }
+    return accounts.first
+  }
+
+  var body: some View {
+    let q = selectedAccount
+    let isLoading = d.active.contains("claude")
+    let error = d.errors["claude"]
+
+    SurfaceCard(padding: compactMode ? 12 : 14, cornerRadius: 11, fillHeight: fillHeight) {
+      VStack(alignment: .leading, spacing: scaled(compactMode ? 9 : 11, factor: uiScale)) {
+        if fixedQuota == nil && accounts.count > 1 {
+          ViewThatFits(in: .horizontal) {
+            HStack(spacing: 7) {
+              claudeCardHeaderLeading(quota: q)
+              Spacer(minLength: 4)
+              claudeCardSwitcherTrack(selected: q)
+                .fixedSize(horizontal: true, vertical: false)
+              claudeCardHeaderTrailing(quota: q, isLoading: isLoading)
+            }
+            VStack(alignment: .leading, spacing: 7) {
+              HStack(spacing: 7) {
+                claudeCardHeaderLeading(quota: q)
+                Spacer(minLength: 4)
+                claudeCardHeaderTrailing(quota: q, isLoading: isLoading)
+              }
+              ViewThatFits(in: .horizontal) {
+                claudeCardSwitcherTrack(selected: q)
+                ScrollView(.horizontal, showsIndicators: false) {
+                  claudeCardSwitcherTrack(selected: q)
+                }
+              }
+            }
+          }
+        } else {
+          HStack(spacing: 7) {
+            claudeCardHeaderLeading(quota: q)
+            Spacer(minLength: 4)
+            if let fixedQuota {
+              BadgePill(
+                text: claudeAccountDisplayName(fixedQuota, index: fixedIndex),
+                tone: .neutral, compact: compactMode
+              )
+              .fixedSize(horizontal: true, vertical: false)
+            }
+            claudeCardHeaderTrailing(quota: q, isLoading: isLoading)
+          }
+        }
+
+        if let q, !q.buckets.isEmpty {
+          VStack(alignment: .leading, spacing: scaled(compactMode ? 8 : 10, factor: uiScale)) {
+            ForEach(Array(orderedBuckets(q.buckets).enumerated()), id: \.offset) { _, b in
+              let displayPct = Int((d.prefs.used ? 100 - b.remaining : b.remaining).rounded())
+              let secondaryPct = Int((d.prefs.used ? b.remaining : 100 - b.remaining).rounded())
+              let primarySuffix = d.prefs.used ? "已用" : "剩余"
+              let secondaryPrefix = d.prefs.used ? "剩余" : "已用"
+              let isLow = b.remaining <= d.prefs.threshold
+
+              VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline) {
+                  Text(claudeBucketDisplayLabel(b.name, verbose: true))
+                    .font(.system(size: scaled(12.5, factor: uiScale), weight: .medium))
+                    .foregroundStyle(AppTheme.textSecondary)
+                  Spacer()
+                  Text("\(displayPct)% \(primarySuffix)")
+                    .font(.system(size: scaled(13, factor: uiScale), weight: .semibold).monospacedDigit())
+                    .foregroundStyle(isLow ? AppTheme.amberText : AppTheme.textPrimary)
+                }
+
+                QuotaProgressBar(
+                  remaining: b.remaining, brand: .claude, threshold: d.prefs.threshold,
+                  height: compactMode ? 6.5 : 7,
+                  timeMarkerFraction: elapsedTimeRatio(for: b, now: d.now))
+
+                HStack(spacing: 6) {
+                  Text("\(secondaryPrefix) \(secondaryPct)%")
+                    .foregroundStyle(AppTheme.textTertiary)
+                  Text("·").foregroundStyle(AppTheme.textTertiary)
+                  if b.reset != nil {
+                    Text("\(countdown(b.reset, now: d.now)) 后重置")
+                      .foregroundStyle(AppTheme.amberText)
+                      .fontWeight(.medium)
+                  } else {
+                    Text("重置时间未知")
+                      .foregroundStyle(AppTheme.textTertiary)
+                  }
+                  Spacer()
+                }
+                .font(.system(size: scaled(11.5, factor: uiScale)).monospacedDigit())
+
+                if let burn = burnRateText(b, now: d.now) {
+                  HStack(spacing: 5) {
+                    Image(systemName: "bolt.fill")
+                      .font(.system(size: scaled(10.5, factor: uiScale)))
+                    Text(burn)
+                      .font(.system(size: scaled(11.5, factor: uiScale), weight: .medium).monospacedDigit())
+                  }
+                  .foregroundStyle(AppTheme.coralText)
+                  .padding(.horizontal, 8)
+                  .padding(.vertical, 3.5)
+                  .background(AppTheme.coralSoft, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+              }
+            }
+          }
+        } else if let error {
+          QuotaErrorRow(message: error)
+        } else {
+          QuotaPlaceholderRow(
+            text: isLoading ? "正在读取 Claude Code 本地缓存…" : "使用 Claude Code 后自动读取本地额度缓存")
+        }
+
+        if let error, q != nil {
+          QuotaErrorRow(message: error)
+        }
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func claudeCardHeaderLeading(quota q: Quota?) -> some View {
+    ProviderLogo(brand: .claude, size: scaled(compactMode ? 18 : 19, factor: uiScale), boxed: true)
+    Text("Claude Code")
+      .font(.system(size: scaled(compactMode ? 14.5 : 15, factor: uiScale), weight: .semibold))
+      .foregroundStyle(AppTheme.textPrimary)
+      .lineLimit(1)
+      .fixedSize(horizontal: true, vertical: false)
+    if let q, let plan = extractPlanBadge(from: q.detail) {
+      BadgePill(text: plan, tone: .coral, compact: compactMode)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+    if let q {
+      let tag = claudeSourceTag(q)
+      BadgePill(text: tag.text, tone: tag.tone, compact: compactMode)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+  }
+
+  @ViewBuilder
+  private func claudeCardHeaderTrailing(quota q: Quota?, isLoading: Bool) -> some View {
+    if isLoading {
+      ProgressView().controlSize(.mini)
+    } else if let q {
+      if isQuotaStale(q, d: d) {
+        Image(systemName: "clock.badge.exclamationmark")
+          .font(.system(size: scaled(12.5, factor: uiScale)))
+          .foregroundStyle(AppTheme.amberText)
+          .help("本地缓存观测时间较早，使用 Claude Code 后将自动更新")
+      }
+      Text(q.time, style: .time)
+        .font(.system(size: scaled(11.5, factor: uiScale), design: .monospaced))
+        .foregroundStyle(AppTheme.textTertiary)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+  }
+
+  private func claudeCardSwitcherTrack(selected q: Quota?) -> some View {
+    HStack(spacing: 2) {
+      ForEach(Array(accounts.enumerated()), id: \.element.id) { idx, acc in
+        let active = acc.id == q?.id
+        Button {
+          d.prefs.activeClaudeAccount = acc.id
+        } label: {
+          Text(claudeAccountDisplayName(acc, index: idx))
+            .font(.system(size: scaled(11.5, factor: uiScale), weight: active ? .semibold : .medium))
+            .foregroundStyle(active ? AppTheme.textPrimary : AppTheme.textSecondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(
+              active ? AppTheme.segmentActive : Color.clear,
+              in: RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+            )
+            .plainHitTarget(cornerRadius: 5.5, showHoverEffect: !active)
+        }
+        .buttonStyle(.plain)
+      }
+    }
+    .padding(2.5)
+    .background(AppTheme.segmentTrack, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+        .strokeBorder(AppTheme.borderSoft, lineWidth: 0.75)
+    )
+  }
+}
+
 // MARK: - 2. Antigravity Quota Card (with Inline Account Switcher)
 
 struct AntigravityQuotaCard: View {
@@ -199,6 +432,7 @@ struct AntigravityQuotaCard: View {
   var fixedQuota: Quota? = nil
   var fixedIndex: Int = 0
   var compactMode: Bool = false
+  var fillHeight: Bool = false
 
   private var accounts: [Quota] {
     if let fixedQuota { return [fixedQuota] }
@@ -222,7 +456,7 @@ struct AntigravityQuotaCard: View {
     let isLoading = d.active.contains("agy")
     let error = d.errors["agy"]
 
-    SurfaceCard(padding: compactMode ? 12 : 14, cornerRadius: 11) {
+    SurfaceCard(padding: compactMode ? 12 : 14, cornerRadius: 11, fillHeight: fillHeight) {
       VStack(alignment: .leading, spacing: scaled(compactMode ? 9 : 11, factor: uiScale)) {
         if fixedQuota == nil && accounts.count > 1 {
           ViewThatFits(in: .horizontal) {
@@ -413,6 +647,7 @@ struct GeminiWebQuotaCard: View {
   @Environment(Dashboard.self) var d
   @Environment(\.uiScaleFactor) private var uiScale
   var compactMode: Bool = false
+  var fillHeight: Bool = false
 
   var body: some View {
     let list = d.geminiWebQuotas
@@ -421,7 +656,7 @@ struct GeminiWebQuotaCard: View {
     let firstError = webIds.compactMap { d.errors[$0] }.first
     let latestTime = list.map(\.time).max()
 
-    SurfaceCard(padding: compactMode ? 12 : 14, cornerRadius: 11) {
+    SurfaceCard(padding: compactMode ? 12 : 14, cornerRadius: 11, fillHeight: fillHeight) {
       VStack(alignment: .leading, spacing: scaled(compactMode ? 9 : 11, factor: uiScale)) {
         HStack(spacing: 8) {
           ProviderLogo(brand: .gemini, size: scaled(compactMode ? 18 : 19, factor: uiScale), boxed: true)
@@ -521,6 +756,7 @@ struct DeepSeekQuotaCard: View {
   @Environment(Dashboard.self) var d
   @Environment(\.uiScaleFactor) private var uiScale
   var compactMode: Bool = false
+  var fillHeight: Bool = false
 
   var body: some View {
     let q = d.deepSeekQuota
@@ -528,7 +764,7 @@ struct DeepSeekQuotaCard: View {
     let error = d.errors["deepseek"]
     let sourceTag = deepSeekSourceTag(q)
 
-    SurfaceCard(padding: compactMode ? 12 : 14, cornerRadius: 11) {
+    SurfaceCard(padding: compactMode ? 12 : 14, cornerRadius: 11, fillHeight: fillHeight) {
       VStack(alignment: .leading, spacing: scaled(compactMode ? 7 : 9, factor: uiScale)) {
         HStack(spacing: 8) {
           ProviderLogo(brand: .deepseek, size: scaled(compactMode ? 18 : 19, factor: uiScale), boxed: true)
@@ -655,7 +891,7 @@ struct CompactQuotaRail: View {
         .padding(.horizontal, 2)
 
         // Codex compact
-        if d.prefs.sources.contains("codex") || d.codexQuota != nil {
+        if d.isProviderVisible("codex") && (d.prefs.sources.contains("codex") || d.codexQuota != nil) {
           SurfaceCard(padding: 10.5, cornerRadius: 10) {
             VStack(alignment: .leading, spacing: 7) {
               HStack(spacing: 6) {
@@ -705,8 +941,87 @@ struct CompactQuotaRail: View {
           }
         }
 
+        // Claude Code compact (positioned right after Codex)
+        if !d.isProviderVisible("claude") {
+          EmptyView()
+        } else if !d.claudeAccountQuotas.isEmpty {
+          let multiClaude = d.claudeAccountQuotas.count > 1
+          ForEach(Array(d.claudeAccountQuotas.enumerated()), id: \.element.id) { idx, acc in
+            let accName = claudeAccountDisplayName(acc, index: idx)
+            let plan = extractPlanBadge(from: acc.detail)
+            SurfaceCard(padding: 10.5, cornerRadius: 10) {
+              VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                  ProviderLogo(brand: .claude, size: scaled(14.5, factor: uiScale))
+                  Text(multiClaude ? "Claude · \(accName)" : "Claude Code")
+                    .font(.system(size: scaled(13, factor: uiScale), weight: .semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(1)
+                  Spacer(minLength: 4)
+                  if let plan {
+                    BadgePill(text: plan, tone: .coral, compact: true)
+                  } else if let tag = acc.sourceTag, !tag.isEmpty {
+                    BadgePill(text: tag, tone: .neutral, compact: true)
+                  }
+                }
+                if !acc.buckets.isEmpty {
+                  ForEach(Array(orderedBuckets(acc.buckets).prefix(4).enumerated()), id: \.offset) { _, b in
+                    let val = Int((d.prefs.used ? 100 - b.remaining : b.remaining).rounded())
+                    VStack(alignment: .leading, spacing: 3) {
+                      HStack {
+                        Text(claudeBucketDisplayLabel(b.name))
+                          .font(.system(size: scaled(11.5, factor: uiScale)))
+                          .foregroundStyle(AppTheme.textSecondary)
+                        Spacer()
+                        Text("\(val)%")
+                          .font(.system(size: scaled(12, factor: uiScale), weight: .semibold).monospacedDigit())
+                          .foregroundStyle(b.remaining <= d.prefs.threshold ? AppTheme.amberText : AppTheme.textPrimary)
+                      }
+                      QuotaProgressBar(
+                        remaining: b.remaining, brand: .claude, threshold: d.prefs.threshold, height: 5,
+                        timeMarkerFraction: elapsedTimeRatio(for: b, now: d.now))
+                      if let burn = burnRateText(b, now: d.now) {
+                        Text(burn)
+                          .font(.system(size: scaled(11, factor: uiScale)).monospacedDigit())
+                          .foregroundStyle(AppTheme.coralText)
+                          .lineLimit(1)
+                      } else if b.reset != nil {
+                        Text("\(countdown(b.reset, now: d.now)) 后重置")
+                          .font(.system(size: scaled(11, factor: uiScale)).monospacedDigit())
+                          .foregroundStyle(AppTheme.textTertiary)
+                      }
+                    }
+                  }
+                } else {
+                  Text(d.errors["claude"] ?? "使用 Claude Code 后自动读取本地额度缓存")
+                    .font(.system(size: scaled(11.5, factor: uiScale)))
+                    .foregroundStyle(d.errors["claude"] != nil ? AppTheme.amberText : AppTheme.textTertiary)
+                }
+              }
+            }
+          }
+        } else if d.prefs.sources.contains("claude") {
+          SurfaceCard(padding: 10.5, cornerRadius: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+              HStack(spacing: 6) {
+                ProviderLogo(brand: .claude, size: scaled(14.5, factor: uiScale))
+                Text("Claude Code")
+                  .font(.system(size: scaled(13, factor: uiScale), weight: .semibold))
+                  .foregroundStyle(AppTheme.textPrimary)
+                Spacer()
+                BadgePill(text: ClaudeQuota.cacheTag, tone: .neutral, compact: true)
+              }
+              Text(d.errors["claude"] ?? "使用 Claude Code 后自动读取本地额度缓存")
+                .font(.system(size: scaled(11.5, factor: uiScale)))
+                .foregroundStyle(d.errors["claude"] != nil ? AppTheme.amberText : AppTheme.textTertiary)
+            }
+          }
+        }
+
         // Antigravity: Independent Cards per Account (主号 / 小号 side-by-side visibility)
-        if !d.agyAccountQuotas.isEmpty {
+        if !d.isProviderVisible("agy") {
+          EmptyView()
+        } else if !d.agyAccountQuotas.isEmpty {
           ForEach(Array(d.agyAccountQuotas.enumerated()), id: \.element.id) { idx, acc in
             let accName = agyAccountDisplayName(acc, index: idx)
             let tag = agySourceTag(acc)
@@ -774,7 +1089,7 @@ struct CompactQuotaRail: View {
         }
 
         // Gemini Web compact side-by-side
-        if !d.geminiWebQuotas.isEmpty || !d.prefs.slots.isEmpty {
+        if d.isProviderVisible("gemini") && (!d.geminiWebQuotas.isEmpty || !d.prefs.slots.isEmpty) {
           let list = d.geminiWebQuotas
           SurfaceCard(padding: 10.5, cornerRadius: 10) {
             VStack(alignment: .leading, spacing: 7) {
@@ -849,8 +1164,9 @@ struct CompactQuotaRail: View {
           }
         }
 
-        // DeepSeek compact (always shown so top filter & left rail stay consistent)
-        SurfaceCard(padding: 10, cornerRadius: 9) {
+        // DeepSeek compact
+        if d.isProviderVisible("deepseek") {
+          SurfaceCard(padding: 10, cornerRadius: 9) {
           VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
               ProviderLogo(brand: .deepseek, size: scaled(15, factor: uiScale))
@@ -913,6 +1229,7 @@ struct CompactQuotaRail: View {
               .padding(.top, 1)
             }
           }
+        }
         }
       }
       .padding(11)
@@ -986,7 +1303,7 @@ struct QuotaOverviewGrid: View {
           Text("多供应商实时额度")
             .font(.system(size: scaled(17, factor: uiScale), weight: .bold))
             .foregroundStyle(AppTheme.textPrimary)
-          Text("聚合 Codex OAuth、Antigravity CLI / Manager 快照、Gemini 网页与 DeepSeek 实时余额")
+          Text("聚合 Codex OAuth、Claude Code 本地缓存、Antigravity CLI / Manager 快照、Gemini 网页与 DeepSeek 实时余额")
             .font(.system(size: scaled(13, factor: uiScale)))
             .foregroundStyle(AppTheme.textSecondary)
         }
@@ -1016,31 +1333,65 @@ struct QuotaOverviewGrid: View {
           ContentUnavailableView(
             "尚未启用任何额度来源",
             systemImage: "gauge.with.dots.needle.33percent",
-            description: Text("前往「设置」启用 Codex、Antigravity、Gemini 网页或 DeepSeek 余额监控。")
+            description: Text("前往「设置」开启板块展示或启用对应额度监控。")
           )
           .frame(maxWidth: .infinity)
         }
       } else {
-        let columns = [GridItem(.flexible(), spacing: 14, alignment: .top), GridItem(.flexible(), spacing: 14, alignment: .top)]
-        LazyVGrid(columns: columns, spacing: 14) {
-          if d.prefs.sources.contains("codex") || d.codexQuota != nil {
-            CodexQuotaCard()
+        let cards: [(id: String, view: AnyView)] = {
+          var list: [(id: String, view: AnyView)] = []
+          if d.isProviderVisible("codex") && (d.prefs.sources.contains("codex") || d.codexQuota != nil) {
+            list.append(("codex", AnyView(CodexQuotaCard(fillHeight: true))))
           }
-
-          if d.agyAccountQuotas.count > 1 {
-            ForEach(Array(d.agyAccountQuotas.enumerated()), id: \.element.id) { idx, acc in
-              AntigravityQuotaCard(fixedQuota: acc, fixedIndex: idx)
+          if d.isProviderVisible("claude") {
+            if d.claudeAccountQuotas.count > 1 {
+              for (idx, acc) in d.claudeAccountQuotas.enumerated() {
+                list.append((
+                  "claude-\(acc.id)",
+                  AnyView(ClaudeQuotaCard(fixedQuota: acc, fixedIndex: idx, fillHeight: true)),
+                ))
+              }
+            } else if d.prefs.sources.contains("claude") || !d.claudeAccountQuotas.isEmpty {
+              list.append(("claude", AnyView(ClaudeQuotaCard(fillHeight: true))))
             }
-          } else if d.prefs.sources.contains("agy") || !d.agyAccountQuotas.isEmpty {
-            AntigravityQuotaCard()
           }
-
-          if !d.geminiWebQuotas.isEmpty || !d.prefs.slots.isEmpty {
-            GeminiWebQuotaCard()
+          if d.isProviderVisible("agy") {
+            if d.agyAccountQuotas.count > 1 {
+              for (idx, acc) in d.agyAccountQuotas.enumerated() {
+                list.append((
+                  "agy-\(acc.id)",
+                  AnyView(AntigravityQuotaCard(fixedQuota: acc, fixedIndex: idx, fillHeight: true)),
+                ))
+              }
+            } else if d.prefs.sources.contains("agy") || !d.agyAccountQuotas.isEmpty {
+              list.append(("agy", AnyView(AntigravityQuotaCard(fillHeight: true))))
+            }
           }
+          if d.isProviderVisible("gemini") && (!d.geminiWebQuotas.isEmpty || !d.prefs.slots.isEmpty) {
+            list.append(("gemini", AnyView(GeminiWebQuotaCard(fillHeight: true))))
+          }
+          if d.isProviderVisible("deepseek") && (d.prefs.sources.contains("deepseek") || d.deepSeekQuota != nil) {
+            list.append(("deepseek", AnyView(DeepSeekQuotaCard(fillHeight: true))))
+          }
+          return list
+        }()
 
-          if d.prefs.sources.contains("deepseek") || d.deepSeekQuota != nil {
-            DeepSeekQuotaCard()
+        let rows = stride(from: 0, to: cards.count, by: 2).map { start in
+          (start: start, items: Array(cards[start..<min(start + 2, cards.count)]))
+        }
+        VStack(spacing: 14) {
+          ForEach(rows, id: \.start) { row in
+            HStack(alignment: .top, spacing: 14) {
+              ForEach(row.items, id: \.id) { item in
+                item.view
+                  .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+              }
+              if row.items.count == 1 {
+                Color.clear
+                  .frame(maxWidth: .infinity)
+              }
+            }
+            .fixedSize(horizontal: false, vertical: true)
           }
         }
       }
@@ -1118,6 +1469,8 @@ struct QuotaForecastWorkspace: View {
   }
 
   private var forecastTabLabels: [String: String] {
+    let claudeTotal = forecastQuotas.filter { $0.id == "claude" || $0.id.hasPrefix("claude-") }.count
+    var claudeIdx = 0
     var agyIdx = 0
     var geminiIdx = 0
     var rawLabels: [(id: String, base: String, tag: String?)] = []
@@ -1126,6 +1479,11 @@ struct QuotaForecastWorkspace: View {
       let base: String
       if q.id == "codex" {
         base = "Codex"
+      } else if q.id == "claude" || q.id.hasPrefix("claude-") {
+        base = claudeTotal > 1
+          ? "Claude · \(claudeAccountDisplayName(q, index: claudeIdx))"
+          : "Claude Code"
+        claudeIdx += 1
       } else if q.id == "agy" || q.id.hasPrefix("agy-") || q.id.hasPrefix("manager-") {
         base = "反重力 · \(agyAccountDisplayName(q, index: agyIdx))"
         agyIdx += 1
@@ -1160,6 +1518,10 @@ struct QuotaForecastWorkspace: View {
   private func quotaTabLabel(_ q: Quota, index: Int) -> String {
     if let resolved = forecastTabLabels[q.id] { return resolved }
     if q.id == "codex" { return "Codex" }
+    if q.id == "claude" || q.id.hasPrefix("claude-") {
+      let multi = forecastQuotas.filter { $0.id == "claude" || $0.id.hasPrefix("claude-") }.count > 1
+      return multi ? "Claude · \(claudeAccountDisplayName(q, index: index))" : "Claude Code"
+    }
     if q.id == "agy" || q.id.hasPrefix("agy-") || q.id.hasPrefix("manager-") {
       return "反重力 · \(agyAccountDisplayName(q, index: index))"
     }
@@ -1284,7 +1646,7 @@ struct QuotaForecastWorkspace: View {
           ContentUnavailableView(
             "暂无可预测的额度窗口",
             systemImage: "chart.line.downtrend.xyaxis",
-            description: Text("请先在「数据来源」启用 Codex、Antigravity 或 Gemini 网页额度并刷新。")
+            description: Text("请先在「数据来源」启用 Codex、Claude Code、Antigravity 或 Gemini 网页额度并刷新。")
           )
           .frame(maxWidth: .infinity)
         }

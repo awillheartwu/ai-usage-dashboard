@@ -273,15 +273,23 @@ struct AnalyticsFilterBar: View {
   @Environment(Dashboard.self) var d
   @Environment(\.uiScaleFactor) private var uiScale
 
-  private let providerOptions: [(id: String, label: String, brand: ProviderBrand?)] = [
-    ("", "全部", nil),
-    ("Codex", "Codex", .codex),
-    ("DeepSeek", "DeepSeek", .deepseek),
-    ("Antigravity", "Antigravity", .agy),
+  private let allProviderOptions: [(id: String, moduleKey: String?, label: String, brand: ProviderBrand?)] = [
+    ("", nil, "全部", nil),
+    ("Codex", "codex", "Codex", .codex),
+    ("Claude Code", "claude", "Claude", .claude),
+    ("DeepSeek", "deepseek", "DeepSeek", .deepseek),
+    ("Antigravity", "agy", "Antigravity", .agy),
   ]
 
+  private var providerOptions: [(id: String, label: String, brand: ProviderBrand?)] {
+    allProviderOptions.compactMap { item in
+      if let key = item.moduleKey, !d.isProviderVisible(key) { return nil }
+      return (item.id, item.label, item.brand)
+    }
+  }
+
   private var showAccountSubBar: Bool {
-    d.provider == "Antigravity"
+    d.provider == "Antigravity" && d.isProviderVisible("agy")
   }
 
   private var hasActiveFilters: Bool {
@@ -300,244 +308,267 @@ struct AnalyticsFilterBar: View {
 
   var body: some View {
     let compactBar = showAccountSubBar && !d.availableAccounts.isEmpty
-    let hPad: CGFloat = compactBar ? 8.5 : (uiScale > 1.05 ? 9.5 : 11)
-    HStack(spacing: compactBar ? 7 : (uiScale > 1.05 ? 8 : 10)) {
-      // Provider Capsules (Generous hit area & hover feedback, never truncate names)
-      HStack(spacing: 2.5) {
-        ForEach(providerOptions, id: \.id) { opt in
-          let active = d.provider == opt.id
-          Button {
-            d.provider = opt.id
-            if opt.id != "Antigravity" {
-              d.account = ""
-            }
-            d.applyFilters()
-          } label: {
-            HStack(spacing: 4.5) {
-              if let brand = opt.brand {
-                ProviderLogo(brand: brand, size: scaled(14, factor: uiScale), monochrome: active)
-              }
-              Text(opt.label)
-                .font(.system(size: scaled(12, factor: uiScale), weight: active ? .semibold : .medium))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-            }
-            .foregroundStyle(active ? Color.white : AppTheme.textSecondary)
-            .padding(.horizontal, hPad)
-            .padding(.vertical, 5.5)
-            .background(
-              active ? AppTheme.accent : Color.clear,
-              in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .plainHitTarget(cornerRadius: 7, showHoverEffect: !active)
-          }
-          .buttonStyle(.plain)
-        }
-      }
-      .padding(3)
-      .background(AppTheme.segmentTrack, in: RoundedRectangle(cornerRadius: 9.5, style: .continuous))
-      .overlay(
-        RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-          .strokeBorder(AppTheme.borderSoft, lineWidth: 0.75)
-      )
-      .fixedSize(horizontal: true, vertical: false)
+    let hPadSingle: CGFloat = compactBar ? 7.5 : (uiScale > 1.05 ? 9 : 10.5)
+    let hPadTwoRow: CGFloat = uiScale > 1.05 ? 9 : 10.5
 
-      // Conditional Account Sub-bar (Strictly under Antigravity only)
-      if compactBar {
-        HStack(spacing: 2) {
-          accountPill(label: "全部账号", value: "")
-          ForEach(d.availableAccounts.prefix(4), id: \.self) { acc in
-            accountPill(label: acc, value: acc)
-          }
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: compactBar ? 6.5 : (uiScale > 1.05 ? 8 : 9.5)) {
+        providerCapsuleTrack(hPad: hPadSingle)
+        if compactBar {
+          accountSubBarTrack
         }
-        .padding(3)
-        .background(AppTheme.indigoSoft, in: RoundedRectangle(cornerRadius: 9.5, style: .continuous))
-        .overlay(
-          RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-            .strokeBorder(AppTheme.indigo.opacity(0.28), lineWidth: 0.75)
-        )
-        .fixedSize(horizontal: true, vertical: false)
+        Spacer(minLength: 4)
+        trailingFilters(compactBar: compactBar)
       }
 
-      Spacer(minLength: 4)
-
-      // Machine Filter Menu (Shown automatically whenever remote machines exist)
-      if !hostOptions.isEmpty || !d.hostFilter.isEmpty {
-        let hostSelected = !d.hostFilter.isEmpty
-        HStack(spacing: 0) {
-          Menu {
-            Button {
-              d.setHostFilter("")
-            } label: {
-              HStack {
-                Text("全部机器")
-                if d.hostFilter.isEmpty { Image(systemName: "checkmark") }
-              }
-            }
-            Button {
-              d.setHostFilter(Event.localHostFilter)
-            } label: {
-              HStack {
-                Text("仅本机")
-                if d.hostFilter == Event.localHostFilter { Image(systemName: "checkmark") }
-              }
-            }
-            if !hostOptions.isEmpty {
-              Divider()
-              ForEach(hostOptions, id: \.self) { host in
-                Button {
-                  d.setHostFilter(host)
-                } label: {
-                  HStack {
-                    Text(host)
-                    if d.hostFilter == host { Image(systemName: "checkmark") }
-                  }
-                }
-              }
-            }
-          } label: {
-            Label(
-              hostSelected ? hostFilterLabel : (compactBar ? "全部机器" : "来源机器 · 全部"),
-              systemImage: hostSelected && d.hostFilter != Event.localHostFilter
-                ? "server.rack" : "laptopcomputer"
-            )
-            .font(.system(size: scaled(12, factor: uiScale), weight: .semibold))
-            .foregroundStyle(hostSelected ? Color.white : AppTheme.tealText)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.leading, 10)
-            .padding(.trailing, hostSelected ? 6 : 9)
-            .padding(.vertical, 5.5)
-          }
-          .menuStyle(.borderlessButton)
-          .menuIndicator(.visible)
-          .fixedSize()
-
-          if hostSelected {
-            Rectangle()
-              .fill(Color.white.opacity(0.28))
-              .frame(width: 1, height: 14)
-            Button {
-              d.setHostFilter("")
-            } label: {
-              Image(systemName: "xmark")
-                .font(.system(size: scaled(10, factor: uiScale), weight: .bold))
-                .foregroundStyle(Color.white)
-                .frame(width: scaled(24, factor: uiScale), height: scaled(25, factor: uiScale))
-                .plainHitTarget(
-                  cornerRadius: 6,
-                  hoverFill: Color.white.opacity(0.18),
-                  hoverBorder: Color.clear)
-            }
-            .buttonStyle(.plain)
-            .help("清除机器筛选")
-          }
+      VStack(alignment: .leading, spacing: 7) {
+        HStack(spacing: uiScale > 1.05 ? 8 : 9.5) {
+          providerCapsuleTrack(hPad: hPadTwoRow)
+          Spacer(minLength: 4)
+          trailingFilters(compactBar: true)
         }
-        .background(
-          hostSelected ? AppTheme.teal : AppTheme.tealSoft,
-          in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
-        .overlay(
-          RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-            .strokeBorder(
-              hostSelected ? AppTheme.teal : AppTheme.teal.opacity(0.38),
-              lineWidth: 1)
-        )
-        .fixedSize(horizontal: true, vertical: false)
-      }
-
-      // Prominent Model Filter Button (+ quick clear button when active)
-      if !d.availableModels.isEmpty {
-        let modelSelected = !d.model.isEmpty
-        HStack(spacing: 0) {
-          Menu {
-            Button {
-              d.model = ""
-              d.applyFilters()
-            } label: {
-              HStack {
-                Text("全部模型")
-                if d.model.isEmpty { Image(systemName: "checkmark") }
-              }
-            }
-            Divider()
-            ForEach(d.availableModels, id: \.self) { m in
-              Button {
-                d.model = m
-                d.applyFilters()
-              } label: {
-                HStack {
-                  Text(m)
-                  if d.model == m { Image(systemName: "checkmark") }
-                }
-              }
-            }
-          } label: {
-            Label(
-              modelSelected ? d.model : (compactBar ? "全部模型" : "筛选模型 · 全部"),
-              systemImage: modelSelected
-                ? "line.3.horizontal.decrease.circle.fill"
-                : "line.3.horizontal.decrease.circle"
-            )
-            .font(.system(size: scaled(12, factor: uiScale), weight: .semibold))
-            .foregroundStyle(modelSelected ? Color.white : AppTheme.blueText)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.leading, 10)
-            .padding(.trailing, modelSelected ? 6 : 9)
-            .padding(.vertical, 5.5)
-          }
-          .menuStyle(.borderlessButton)
-          .menuIndicator(.visible)
-          .fixedSize()
-
-          if modelSelected {
-            Rectangle()
-              .fill(Color.white.opacity(0.28))
-              .frame(width: 1, height: 14)
-            Button {
-              d.model = ""
-              d.applyFilters()
-            } label: {
-              Image(systemName: "xmark")
-                .font(.system(size: scaled(10, factor: uiScale), weight: .bold))
-                .foregroundStyle(Color.white)
-                .frame(width: scaled(24, factor: uiScale), height: scaled(25, factor: uiScale))
-                .plainHitTarget(
-                  cornerRadius: 6,
-                  hoverFill: Color.white.opacity(0.18),
-                  hoverBorder: Color.clear)
-            }
-            .buttonStyle(.plain)
-            .help("清除模型筛选")
-          }
+        if compactBar {
+          accountSubBarTrack
         }
-        .background(
-          modelSelected ? AppTheme.accent : AppTheme.blueSoft,
-          in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
-        .overlay(
-          RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-            .strokeBorder(
-              modelSelected ? AppTheme.accent : AppTheme.accent.opacity(0.38),
-              lineWidth: 1)
-        )
-        .fixedSize(horizontal: true, vertical: false)
       }
+    }
+  }
 
-      if hasActiveFilters {
+  private func providerCapsuleTrack(hPad: CGFloat) -> some View {
+    HStack(spacing: 2.5) {
+      ForEach(providerOptions, id: \.id) { opt in
+        let active = d.provider == opt.id
         Button {
-          d.resetFilters()
+          d.provider = opt.id
+          if opt.id != "Antigravity" {
+            d.account = ""
+          }
+          d.applyFilters()
         } label: {
-          Label(compactBar ? "重置" : "重置筛选", systemImage: "xmark.circle")
-            .font(.system(size: scaled(12, factor: uiScale), weight: .medium))
-            .foregroundStyle(AppTheme.textSecondary)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, compactBar ? 7 : 9)
-            .padding(.vertical, 5.5)
-            .plainHitTarget(cornerRadius: 7)
+          HStack(spacing: 4) {
+            if let brand = opt.brand {
+              ProviderLogo(brand: brand, size: scaled(13.5, factor: uiScale), monochrome: active)
+            }
+            Text(opt.label)
+              .font(.system(size: scaled(12, factor: uiScale), weight: active ? .semibold : .medium))
+              .lineLimit(1)
+              .fixedSize(horizontal: true, vertical: false)
+          }
+          .foregroundStyle(active ? Color.white : AppTheme.textSecondary)
+          .padding(.horizontal, hPad)
+          .padding(.vertical, 5.5)
+          .background(
+            active ? AppTheme.accent : Color.clear,
+            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+          .plainHitTarget(cornerRadius: 7, showHoverEffect: !active)
         }
         .buttonStyle(.plain)
-        .help("重置全部筛选")
       }
+    }
+    .padding(3)
+    .background(AppTheme.segmentTrack, in: RoundedRectangle(cornerRadius: 9.5, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+        .strokeBorder(AppTheme.borderSoft, lineWidth: 0.75)
+    )
+    .fixedSize(horizontal: true, vertical: false)
+  }
+
+  private var accountSubBarTrack: some View {
+    HStack(spacing: 2) {
+      accountPill(label: "全部账号", value: "")
+      ForEach(d.availableAccounts.prefix(4), id: \.self) { acc in
+        accountPill(label: acc, value: acc)
+      }
+    }
+    .padding(3)
+    .background(AppTheme.indigoSoft, in: RoundedRectangle(cornerRadius: 9.5, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+        .strokeBorder(AppTheme.indigo.opacity(0.28), lineWidth: 0.75)
+    )
+    .fixedSize(horizontal: true, vertical: false)
+  }
+
+  @ViewBuilder
+  private func trailingFilters(compactBar: Bool) -> some View {
+    // Machine Filter Menu (Shown automatically whenever remote machines exist)
+    if !hostOptions.isEmpty || !d.hostFilter.isEmpty {
+      let hostSelected = !d.hostFilter.isEmpty
+      HStack(spacing: 0) {
+        Menu {
+          Button {
+            d.setHostFilter("")
+          } label: {
+            HStack {
+              Text("全部机器")
+              if d.hostFilter.isEmpty { Image(systemName: "checkmark") }
+            }
+          }
+          Button {
+            d.setHostFilter(Event.localHostFilter)
+          } label: {
+            HStack {
+              Text("仅本机")
+              if d.hostFilter == Event.localHostFilter { Image(systemName: "checkmark") }
+            }
+          }
+          if !hostOptions.isEmpty {
+            Divider()
+            ForEach(hostOptions, id: \.self) { host in
+              Button {
+                d.setHostFilter(host)
+              } label: {
+                HStack {
+                  Text(host)
+                  if d.hostFilter == host { Image(systemName: "checkmark") }
+                }
+              }
+            }
+          }
+        } label: {
+          Label(
+            hostSelected ? hostFilterLabel : (compactBar ? "全部机器" : "来源机器 · 全部"),
+            systemImage: hostSelected && d.hostFilter != Event.localHostFilter
+              ? "server.rack" : "laptopcomputer"
+          )
+          .font(.system(size: scaled(12, factor: uiScale), weight: .semibold))
+          .foregroundStyle(hostSelected ? Color.white : AppTheme.tealText)
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
+          .padding(.leading, 10)
+          .padding(.trailing, hostSelected ? 6 : 9)
+          .padding(.vertical, 5.5)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.visible)
+        .fixedSize()
+
+        if hostSelected {
+          Rectangle()
+            .fill(Color.white.opacity(0.28))
+            .frame(width: 1, height: 14)
+          Button {
+            d.setHostFilter("")
+          } label: {
+            Image(systemName: "xmark")
+              .font(.system(size: scaled(10, factor: uiScale), weight: .bold))
+              .foregroundStyle(Color.white)
+              .frame(width: scaled(24, factor: uiScale), height: scaled(25, factor: uiScale))
+              .plainHitTarget(
+                cornerRadius: 6,
+                hoverFill: Color.white.opacity(0.18),
+                hoverBorder: Color.clear)
+          }
+          .buttonStyle(.plain)
+          .help("清除机器筛选")
+        }
+      }
+      .background(
+        hostSelected ? AppTheme.teal : AppTheme.tealSoft,
+        in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+          .strokeBorder(
+            hostSelected ? AppTheme.teal : AppTheme.teal.opacity(0.38),
+            lineWidth: 1)
+      )
+      .fixedSize(horizontal: true, vertical: false)
+    }
+
+    // Prominent Model Filter Button (+ quick clear button when active)
+    if !d.availableModels.isEmpty {
+      let modelSelected = !d.model.isEmpty
+      HStack(spacing: 0) {
+        Menu {
+          Button {
+            d.model = ""
+            d.applyFilters()
+          } label: {
+            HStack {
+              Text("全部模型")
+              if d.model.isEmpty { Image(systemName: "checkmark") }
+            }
+          }
+          Divider()
+          ForEach(d.availableModels, id: \.self) { m in
+            Button {
+              d.model = m
+              d.applyFilters()
+            } label: {
+              HStack {
+                Text(m)
+                if d.model == m { Image(systemName: "checkmark") }
+              }
+            }
+          }
+        } label: {
+          Label(
+            modelSelected ? d.model : (compactBar ? "全部模型" : "筛选模型 · 全部"),
+            systemImage: modelSelected
+              ? "line.3.horizontal.decrease.circle.fill"
+              : "line.3.horizontal.decrease.circle"
+          )
+          .font(.system(size: scaled(12, factor: uiScale), weight: .semibold))
+          .foregroundStyle(modelSelected ? Color.white : AppTheme.blueText)
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
+          .padding(.leading, 10)
+          .padding(.trailing, modelSelected ? 6 : 9)
+          .padding(.vertical, 5.5)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.visible)
+        .fixedSize()
+
+        if modelSelected {
+          Rectangle()
+            .fill(Color.white.opacity(0.28))
+            .frame(width: 1, height: 14)
+          Button {
+            d.model = ""
+            d.applyFilters()
+          } label: {
+            Image(systemName: "xmark")
+              .font(.system(size: scaled(10, factor: uiScale), weight: .bold))
+              .foregroundStyle(Color.white)
+              .frame(width: scaled(24, factor: uiScale), height: scaled(25, factor: uiScale))
+              .plainHitTarget(
+                cornerRadius: 6,
+                hoverFill: Color.white.opacity(0.18),
+                hoverBorder: Color.clear)
+          }
+          .buttonStyle(.plain)
+          .help("清除模型筛选")
+        }
+      }
+      .background(
+        modelSelected ? AppTheme.accent : AppTheme.blueSoft,
+        in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+          .strokeBorder(
+            modelSelected ? AppTheme.accent : AppTheme.accent.opacity(0.38),
+            lineWidth: 1)
+      )
+      .fixedSize(horizontal: true, vertical: false)
+    }
+
+    if hasActiveFilters {
+      Button {
+        d.resetFilters()
+      } label: {
+        Label(compactBar ? "重置" : "重置筛选", systemImage: "xmark.circle")
+          .font(.system(size: scaled(12, factor: uiScale), weight: .medium))
+          .foregroundStyle(AppTheme.textSecondary)
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
+          .padding(.horizontal, compactBar ? 7 : 9)
+          .padding(.vertical, 5.5)
+          .plainHitTarget(cornerRadius: 7)
+      }
+      .buttonStyle(.plain)
+      .help("重置全部筛选")
     }
   }
 
@@ -805,7 +836,7 @@ private struct ModelBreakdownTableCard: View {
 
   var body: some View {
     let isLarge = uiScale > 1.05
-    let wProvider: CGFloat = isLarge ? 104 : 96
+    let wProvider: CGFloat = isLarge ? 114 : 104
     let wReq: CGFloat = isLarge ? 44 : 40
     let wIn: CGFloat = isLarge ? 72 : 66
     let wCached: CGFloat = isLarge ? 72 : 66
@@ -2070,7 +2101,7 @@ private struct PerformanceWorkspace: View {
             .font(.system(size: scaled(13.5, factor: uiScale)))
             .foregroundStyle(AppTheme.blueText)
           Text(
-            "Codex / DeepSeek 原生 JSONL 日志不包含耗时与首字延迟，仅 Antigravity 原生记录完整性能指标；开启 OpenCodex 补充后可补齐总耗时。"
+            "Codex / Claude Code / DeepSeek 原生 JSONL 日志不包含耗时与首字延迟，仅 Antigravity 原生记录完整性能指标；开启 OpenCodex 补充后可补齐总耗时。"
           )
           .font(.system(size: scaled(12, factor: uiScale)))
           .foregroundStyle(AppTheme.textSecondary)

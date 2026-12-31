@@ -171,6 +171,27 @@ struct MenuLabel: View {
       return MenuBarItemEntry(
         id: providerKey, brand: .codex, valueText: err ? "!" : "—", isLow: false, hasError: err)
 
+    case .claude:
+      let list = d.claudeAccountQuotas
+      let target = d.prefs.activeClaudeAccount
+      let q =
+        (!target.isEmpty
+          ? list.first(where: {
+            $0.id == target || $0.accountId == target || $0.accountLabel == target
+          })
+          : nil)
+        ?? list.first
+      let b = q.flatMap { orderedBuckets($0.buckets).first }
+      let err = d.errors["claude"] != nil
+      if let b {
+        let pct = Int((d.prefs.used ? 100 - b.remaining : b.remaining).rounded())
+        return MenuBarItemEntry(
+          id: providerKey, brand: .claude, valueText: "\(pct)%" + (err ? "!" : ""),
+          isLow: b.remaining <= d.prefs.threshold, hasError: err)
+      }
+      return MenuBarItemEntry(
+        id: providerKey, brand: .claude, valueText: err ? "!" : "—", isLow: false, hasError: err)
+
     case .agy:
       let list = d.agyAccountQuotas
       let q = list.first(where: { $0.id == d.prefs.activeAgyAccount }) ?? list.first
@@ -226,13 +247,34 @@ struct MenuLabel: View {
   }
 
   private var multiEntries: [MenuBarItemEntry] {
-    let keys = d.prefs.menuProviders.isEmpty ? [d.prefs.selected] : d.prefs.menuProviders
-    return keys.map { resolveEntry(for: $0) }
+    let rawKeys = d.prefs.menuProviders.isEmpty ? [d.prefs.selected] : d.prefs.menuProviders
+    let keys = rawKeys.filter { d.isProviderVisible($0) }
+    if !keys.isEmpty {
+      return keys.map { resolveEntry(for: $0) }
+    }
+    if let first = d.visible.first {
+      return [resolveEntry(for: first.id)]
+    }
+    return [MenuBarItemEntry(id: "empty", brand: .other, valueText: "AI", isLow: false, hasError: false)]
   }
 
   private var singleEntry: MenuBarItemEntry {
     let id = d.prefs.selected
     let brand = ProviderBrand.from(id)
+    let moduleKey: String = {
+      switch brand {
+      case .codex: "codex"
+      case .claude: "claude"
+      case .agy: "agy"
+      case .gemini: "gemini"
+      case .deepseek: "deepseek"
+      case .other: id
+      }
+    }()
+    guard d.isProviderVisible(moduleKey) else {
+      if let first = d.visible.first { return resolveEntry(for: first.id) }
+      return MenuBarItemEntry(id: "empty", brand: .other, valueText: "AI", isLow: false, hasError: false)
+    }
     let err = d.errors[id] != nil
     if let b = d.selected {
       let pct = Int((d.prefs.used ? 100 - b.remaining : b.remaining).rounded())
@@ -509,12 +551,13 @@ struct Popover: View {
 
   @ViewBuilder
   private var popoverQuotaSection: some View {
-    let showCodex = d.prefs.sources.contains("codex") || d.codexQuota != nil
-    let showAgy = d.prefs.sources.contains("agy") || !d.agyAccountQuotas.isEmpty
-    let showGemini = !d.geminiWebQuotas.isEmpty || !d.prefs.slots.isEmpty
-    let showDeepSeek = d.prefs.sources.contains("deepseek") || d.deepSeekQuota != nil
+    let showCodex = d.isProviderVisible("codex") && (d.prefs.sources.contains("codex") || d.codexQuota != nil)
+    let showClaude = d.isProviderVisible("claude") && (d.prefs.sources.contains("claude") || !d.claudeAccountQuotas.isEmpty)
+    let showAgy = d.isProviderVisible("agy") && (d.prefs.sources.contains("agy") || !d.agyAccountQuotas.isEmpty)
+    let showGemini = d.isProviderVisible("gemini") && (!d.geminiWebQuotas.isEmpty || !d.prefs.slots.isEmpty)
+    let showDeepSeek = d.isProviderVisible("deepseek") && (d.prefs.sources.contains("deepseek") || d.deepSeekQuota != nil)
 
-    if !showCodex && !showAgy && !showGemini && !showDeepSeek {
+    if !showCodex && !showClaude && !showAgy && !showGemini && !showDeepSeek {
       VStack(spacing: 10) {
         Image(systemName: "gauge.with.dots.needle.33percent")
           .font(.system(size: scaled(24, factor: uiScale)))
@@ -522,7 +565,7 @@ struct Popover: View {
         Text("尚未启用额度监控源")
           .font(.system(size: scaled(13.5, factor: uiScale), weight: .semibold))
           .foregroundStyle(AppTheme.textPrimary)
-        Text("前往「设置」开启 Codex、Antigravity、Gemini 网页或 DeepSeek 余额查询。")
+        Text("前往「设置」开启 Codex、Claude Code、Antigravity、Gemini 网页或 DeepSeek 余额查询。")
           .font(.system(size: scaled(12, factor: uiScale)))
           .foregroundStyle(AppTheme.textSecondary)
           .multilineTextAlignment(.center)
@@ -536,6 +579,7 @@ struct Popover: View {
       var sections: [String] {
         var list: [String] = []
         if showCodex { list.append("codex") }
+        if showClaude { list.append("claude") }
         if showAgy { list.append("agy") }
         if showGemini { list.append("gemini") }
         if showDeepSeek { list.append("deepseek") }
@@ -551,6 +595,8 @@ struct Popover: View {
         switch key {
         case "codex":
           flatCodexSection
+        case "claude":
+          flatClaudeSection
         case "agy":
           flatAgySection
         case "gemini":
@@ -617,6 +663,161 @@ struct Popover: View {
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 9)
+  }
+
+  private var flatClaudeSection: some View {
+    let accounts = d.claudeAccountQuotas
+    let err = d.errors["claude"]
+    let isLoading = d.active.contains("claude")
+    let selectedAcc: Quota? = {
+      guard !accounts.isEmpty else { return nil }
+      let target = d.prefs.activeClaudeAccount
+      if !target.isEmpty,
+        let hit = accounts.first(where: {
+          $0.id == target || $0.accountId == target || $0.accountLabel == target
+        })
+      {
+        return hit
+      }
+      return accounts.first
+    }()
+    let plan = selectedAcc.flatMap { popoverPlanBadge(from: $0.detail) }
+    let sourceTag = selectedAcc?.sourceTag ?? (selectedAcc != nil ? ClaudeQuota.cacheTag : nil)
+    let ordered = selectedAcc.map { orderedBuckets($0.buckets) } ?? []
+    let burnBucket = ordered.first { burnRateText($0, now: d.now) != nil }
+
+    return VStack(alignment: .leading, spacing: 5.5) {
+      if accounts.count > 1 {
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 6) {
+            claudeHeaderIdentity(plan: plan, sourceTag: sourceTag)
+            Spacer(minLength: 6)
+            if let burnBucket {
+              burnRateMicroBadge(for: burnBucket, brand: .claude)
+            }
+            claudeAccountSwitcherTrack(accounts: accounts, selectedAcc: selectedAcc, fillWidth: false)
+              .fixedSize(horizontal: true, vertical: false)
+            claudeHeaderTrailing(selectedAcc: selectedAcc, isLoading: isLoading)
+          }
+
+          VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+              claudeHeaderIdentity(plan: plan, sourceTag: sourceTag)
+              Spacer(minLength: 4)
+              if let burnBucket {
+                burnRateMicroBadge(for: burnBucket, brand: .claude)
+              }
+              claudeHeaderTrailing(selectedAcc: selectedAcc, isLoading: isLoading)
+            }
+            ViewThatFits(in: .horizontal) {
+              claudeAccountSwitcherTrack(accounts: accounts, selectedAcc: selectedAcc, fillWidth: true)
+              ScrollView(.horizontal, showsIndicators: false) {
+                claudeAccountSwitcherTrack(accounts: accounts, selectedAcc: selectedAcc, fillWidth: false)
+              }
+            }
+          }
+        }
+      } else {
+        HStack(spacing: 6) {
+          claudeHeaderIdentity(plan: plan, sourceTag: sourceTag)
+          Spacer(minLength: 4)
+          if let burnBucket {
+            burnRateMicroBadge(for: burnBucket, brand: .claude)
+          }
+          claudeHeaderTrailing(selectedAcc: selectedAcc, isLoading: isLoading)
+        }
+      }
+
+      if !ordered.isEmpty {
+        VStack(spacing: 4.5) {
+          ForEach(Array(ordered.enumerated()), id: \.offset) { _, b in
+            flatSingleLineBucketRow(
+              label: claudeBucketDisplayLabel(b.name), labelWidth: scaled(68, factor: uiScale),
+              bucket: b, brand: .claude)
+          }
+        }
+      } else if let err {
+        flatErrorInline(err)
+      } else {
+        Text(isLoading ? "正在读取 Claude Code 本地缓存…" : "使用 Claude Code 后自动读取本地额度缓存")
+          .font(.system(size: scaled(11.5, factor: uiScale)))
+          .foregroundStyle(AppTheme.textTertiary)
+      }
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 9)
+  }
+
+  @ViewBuilder
+  private func claudeHeaderIdentity(plan: String?, sourceTag: String?) -> some View {
+    ProviderLogo(brand: .claude, size: scaled(15, factor: uiScale))
+    Text("Claude Code")
+      .font(.system(size: scaled(13, factor: uiScale), weight: .semibold))
+      .foregroundStyle(AppTheme.textPrimary)
+      .lineLimit(1)
+      .fixedSize(horizontal: true, vertical: false)
+    if let plan {
+      Text(plan)
+        .font(.system(size: scaled(10.5, factor: uiScale), weight: .semibold))
+        .foregroundStyle(AppTheme.coralText)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 5.5)
+        .padding(.vertical, 1.5)
+        .background(AppTheme.coralSoft, in: Capsule())
+    }
+    if let sourceTag, !sourceTag.isEmpty {
+      Text(sourceTag)
+        .font(.system(size: scaled(10.5, factor: uiScale), weight: .medium))
+        .foregroundStyle(AppTheme.textSecondary)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 5.5)
+        .padding(.vertical, 1.5)
+        .background(AppTheme.segmentTrack, in: Capsule())
+    }
+  }
+
+  @ViewBuilder
+  private func claudeHeaderTrailing(selectedAcc: Quota?, isLoading: Bool) -> some View {
+    if isLoading {
+      ProgressView().controlSize(.mini)
+    } else if let selectedAcc {
+      Text(selectedAcc.time, style: .time)
+        .font(.system(size: scaled(10.5, factor: uiScale), design: .monospaced))
+        .foregroundStyle(selectedAcc.isStale ? AppTheme.amberText : AppTheme.textTertiary)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+  }
+
+  private func claudeAccountSwitcherTrack(
+    accounts: [Quota], selectedAcc: Quota?, fillWidth: Bool
+  ) -> some View {
+    HStack(spacing: 2) {
+      ForEach(Array(accounts.enumerated()), id: \.element.id) { idx, acc in
+        let active = acc.id == selectedAcc?.id
+        Button {
+          d.prefs.activeClaudeAccount = acc.id
+        } label: {
+          Text(popoverClaudeName(acc, index: idx))
+            .font(.system(size: scaled(10.5, factor: uiScale), weight: active ? .semibold : .medium))
+            .foregroundStyle(active ? AppTheme.textPrimary : AppTheme.textSecondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .frame(maxWidth: fillWidth ? .infinity : nil)
+            .background(
+              active ? AppTheme.segmentActive : Color.clear,
+              in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+            .plainHitTarget(cornerRadius: 4.5, showHoverEffect: !active)
+        }
+        .buttonStyle(.plain)
+      }
+    }
+    .padding(2)
+    .background(AppTheme.segmentTrack, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
   }
 
   private var flatAgySection: some View {
@@ -858,7 +1059,7 @@ struct Popover: View {
       .padding(.horizontal, 5)
       .padding(.vertical, 1.5)
       .background(brand.softColor, in: Capsule())
-      .help("\(agyBucketDisplayLabel(bucket.name)) · \(fullBurn)")
+      .help("\(brand == .claude ? claudeBucketDisplayLabel(bucket.name) : agyBucketDisplayLabel(bucket.name)) · \(fullBurn)")
     }
   }
 
@@ -1307,11 +1508,19 @@ private func popoverPlanBadge(from detail: String) -> String? {
   }.filter { !$0.isEmpty }
   if parts.count >= 2 { return parts.last }
   let lower = detail.lowercased()
+  if lower.contains("max") { return "Max" }
   if lower.contains("pro") { return "Pro" }
   if lower.contains("plus") { return "Plus" }
   if lower.contains("team") { return "Team" }
+  if lower.contains("enterprise") { return "Enterprise" }
   if lower.contains("ultra") { return "Ultra" }
   return nil
+}
+
+private func popoverClaudeName(_ quota: Quota, index: Int) -> String {
+  if let label = quota.accountLabel, !label.isEmpty { return label }
+  if quota.id == "claude" { return "主号" }
+  return "账号 \(index + 1)"
 }
 
 private func popoverAgyName(_ quota: Quota, index: Int) -> String {

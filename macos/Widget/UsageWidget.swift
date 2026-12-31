@@ -36,6 +36,7 @@ struct Provider: TimelineProvider {
 
 private enum WidgetBrand: Sendable {
   case codex
+  case claude
   case antigravity
   case gemini
   case deepseek
@@ -52,6 +53,9 @@ private enum WidgetBrand: Sendable {
     {
       return .antigravity
     }
+    if id == "claude" || id.hasPrefix("claude-") || title.contains("claude") {
+      return .claude
+    }
     if id == "web" || id.hasPrefix("web-") || id.hasPrefix("cache-") || title.contains("gemini") {
       return .gemini
     }
@@ -64,6 +68,7 @@ private enum WidgetBrand: Sendable {
   var symbolName: String {
     switch self {
     case .codex: "chevron.left.forwardslash.chevron.right"
+    case .claude: "asterisk"
     case .antigravity: "sparkles"
     case .gemini: "globe"
     case .deepseek: "yensign"
@@ -77,6 +82,10 @@ private enum WidgetBrand: Sendable {
       scheme == .dark
         ? Color(red: 0.18, green: 0.83, blue: 0.75)
         : Color(red: 0.05, green: 0.58, blue: 0.53)
+    case .claude:
+      scheme == .dark
+        ? Color(red: 0.91, green: 0.55, blue: 0.43)
+        : Color(red: 0.85, green: 0.47, blue: 0.34)
     case .antigravity:
       scheme == .dark
         ? Color(red: 0.58, green: 0.56, blue: 0.99)
@@ -99,6 +108,10 @@ private enum WidgetBrand: Sendable {
     case .codex:
       LinearGradient(
         colors: [Color(red: 0.05, green: 0.58, blue: 0.53), Color(red: 0.18, green: 0.83, blue: 0.75)],
+        startPoint: .leading, endPoint: .trailing)
+    case .claude:
+      LinearGradient(
+        colors: [Color(red: 0.85, green: 0.47, blue: 0.34), Color(red: 0.94, green: 0.62, blue: 0.49)],
         startPoint: .leading, endPoint: .trailing)
     case .antigravity:
       LinearGradient(
@@ -255,16 +268,25 @@ private enum WidgetFormat {
     if lower.contains("claude") || lower.contains("gpt") || lower.contains("anthropic") {
       return compact ? "Cld \(win)" : "Claude \(win)"
     }
+    if lower.contains("opus") {
+      return "Opus \(win)"
+    }
+    if lower.contains("sonnet") {
+      return compact ? "Son \(win)" : "Sonnet \(win)"
+    }
     return win
   }
 
   private static func windowRank(_ name: String) -> Int {
+    let lower = name.lowercased()
+    if lower.contains("opus") { return 5 }
+    if lower.contains("sonnet") { return 6 }
     switch shortWindow(name) {
-    case "1h": 1
-    case "5h": 2
-    case "24h": 3
-    case "7d": 4
-    default: 5
+    case "1h": return 1
+    case "5h": return 2
+    case "24h": return 3
+    case "7d": return 4
+    default: return 7
     }
   }
 

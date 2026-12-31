@@ -362,15 +362,31 @@ public actor Store {
       source: source, cost: cost, currency: currency, host: host)
   }
 
-  public func hosts(from: Date, to: Date) throws -> [String] {
+  private static func appendExcludedProviders(
+    _ excluded: Set<String>, clauses: inout [String], args: inout [Any]
+  ) {
+    let sorted = excluded.filter { !$0.isEmpty }.sorted()
+    guard !sorted.isEmpty else { return }
+    let placeholders = Array(repeating: "?", count: sorted.count).joined(separator: ",")
+    clauses.append("e.provider NOT IN (\(placeholders))")
+    args.append(contentsOf: sorted)
+  }
+
+  public func hosts(
+    from: Date, to: Date, excludedProviders: Set<String> = []
+  ) throws -> [String] {
     var result = Set<String>()
+    var clauses = [
+      "e.time >= ?",
+      "e.time < ?",
+      "NOT EXISTS(SELECT 1 FROM links WHERE imported = e.id)",
+      "e.host IS NOT NULL AND e.host != ''",
+    ]
+    var args: [Any] = [from.timeIntervalSince1970, to.timeIntervalSince1970]
+    Self.appendExcludedProviders(excludedProviders, clauses: &clauses, args: &args)
     try db.query(
-      """
-      SELECT DISTINCT e.host FROM events e
-      WHERE e.time >= ? AND e.time < ? AND NOT EXISTS(SELECT 1 FROM links WHERE imported = e.id)
-        AND e.host IS NOT NULL AND e.host != ''
-      """,
-      [from.timeIntervalSince1970, to.timeIntervalSince1970]
+      "SELECT DISTINCT e.host FROM events e WHERE \(clauses.joined(separator: " AND "))",
+      args
     ) { row in
       if let host = Self.colText(row, 0), !host.isEmpty { result.insert(host) }
     }
@@ -378,36 +394,43 @@ public actor Store {
   }
 
   public func filterOptions(
-    from: Date, to: Date, bindings: [String: String] = [:], hints: [String: String] = [:]
+    from: Date, to: Date, excludedProviders: Set<String> = [],
+    bindings: [String: String] = [:], hints: [String: String] = [:]
   ) throws -> (accounts: [String], models: [String]) {
     let lo = from.timeIntervalSince1970
     let hi = to.timeIntervalSince1970
     var models = Set<String>()
+    var modelClauses = [
+      "e.time >= ?",
+      "e.time < ?",
+      "NOT EXISTS(SELECT 1 FROM links WHERE imported = e.id)",
+      "e.model IS NOT NULL",
+    ]
+    var modelArgs: [Any] = [lo, hi]
+    Self.appendExcludedProviders(excludedProviders, clauses: &modelClauses, args: &modelArgs)
     try db.query(
-      """
-      SELECT DISTINCT e.model FROM events e
-      WHERE e.time >= ? AND e.time < ? AND NOT EXISTS(SELECT 1 FROM links WHERE imported = e.id)
-        AND e.model IS NOT NULL
-      """,
-      [lo, hi]
+      "SELECT DISTINCT e.model FROM events e WHERE \(modelClauses.joined(separator: " AND "))",
+      modelArgs
     ) { row in
       if let m = Self.colText(row, 0) { models.insert(m) }
     }
     var accounts = Set<String>()
-    try db.query(
-      """
-      SELECT DISTINCT e.session, e.account FROM events e
-      WHERE e.provider = 'Antigravity' AND e.time >= ? AND e.time < ?
-        AND NOT EXISTS(SELECT 1 FROM links WHERE imported = e.id)
-      """,
-      [lo, hi]
-    ) { row in
-      let session = Self.colText(row, 0) ?? ""
-      let stored = Self.colText(row, 1)
-      let resolved = Self.resolveAccount(
-        provider: "Antigravity", session: session, stored: stored,
-        bindings: bindings, hints: hints)
-      accounts.insert(resolved ?? "未知")
+    if !excludedProviders.contains("Antigravity") {
+      try db.query(
+        """
+        SELECT DISTINCT e.session, e.account FROM events e
+        WHERE e.provider = 'Antigravity' AND e.time >= ? AND e.time < ?
+          AND NOT EXISTS(SELECT 1 FROM links WHERE imported = e.id)
+        """,
+        [lo, hi]
+      ) { row in
+        let session = Self.colText(row, 0) ?? ""
+        let stored = Self.colText(row, 1)
+        let resolved = Self.resolveAccount(
+          provider: "Antigravity", session: session, stored: stored,
+          bindings: bindings, hints: hints)
+        accounts.insert(resolved ?? "未知")
+      }
     }
     return (accounts.sorted(), models.sorted())
   }
@@ -417,6 +440,7 @@ public actor Store {
   private struct CountKey: Equatable {
     let from, to: Date
     let provider, model, host: Data
+    let excludedProviders: [String]
     let account: String
     let bindings, hints: [String: String]
     let changes: Int64
@@ -426,13 +450,15 @@ public actor Store {
 
   private func countKey(
     _ from: Date, _ to: Date, _ provider: String, _ model: String, _ account: String,
-    _ host: String, _ bindings: [String: String], _ hints: [String: String]
+    _ host: String, _ excludedProviders: Set<String>,
+    _ bindings: [String: String], _ hints: [String: String]
   ) throws -> CountKey {
     var version: Int64 = 0
     try db.query("PRAGMA data_version") { version = sqlite3_column_int64($0, 0) }
     return CountKey(
       from: from, to: to, provider: Data(provider.utf8), model: Data(model.utf8),
       host: Data(host.utf8),
+      excludedProviders: excludedProviders.sorted(),
       account: account, bindings: account.isEmpty ? [:] : bindings,
       hints: account.isEmpty ? [:] : hints,
       changes: sqlite3_total_changes64(db.handle), version: version)
@@ -441,6 +467,7 @@ public actor Store {
   public func analytics(
     from: Date, to: Date, range: TimeRange,
     provider: String = "", model: String = "", account: String = "", host: String = "",
+    excludedProviders: Set<String> = [],
     bindings: [String: String] = [:], hints: [String: String] = [:],
     prices: [Price] = []
   ) throws -> AnalyticsSnapshot {
@@ -451,6 +478,7 @@ public actor Store {
       "NOT EXISTS(SELECT 1 FROM links WHERE imported = e.id)",
     ]
     var args: [Any] = [from.timeIntervalSince1970, to.timeIntervalSince1970]
+    Self.appendExcludedProviders(excludedProviders, clauses: &clauses, args: &args)
     if !provider.isEmpty {
       clauses.append("e.provider = ?")
       args.append(provider)
@@ -478,7 +506,7 @@ public actor Store {
       LEFT JOIN events extra ON l.imported = extra.id
       WHERE \(clauses.joined(separator: " AND "))
       """
-    let key = try countKey(from, to, provider, model, account, host, bindings, hints)
+    let key = try countKey(from, to, provider, model, account, host, excludedProviders, bindings, hints)
     var acc = AnalyticsAccumulator(range: range, prices: prices)
     let filterAccount = !account.isEmpty
     try db.query(sql, args) { row in
@@ -510,6 +538,7 @@ public actor Store {
   public func requestsPage(
     from: Date, to: Date,
     provider: String = "", model: String = "", account: String = "", host: String = "",
+    excludedProviders: Set<String> = [],
     sortKey: RequestSortKey = .time, ascending: Bool = false,
     page: Int = 0, pageSize: Int = 50,
     bindings: [String: String] = [:], hints: [String: String] = [:]
@@ -522,6 +551,7 @@ public actor Store {
       "NOT EXISTS(SELECT 1 FROM links WHERE imported = e.id)",
     ]
     var args: [Any] = [from.timeIntervalSince1970, to.timeIntervalSince1970]
+    Self.appendExcludedProviders(excludedProviders, clauses: &clauses, args: &args)
     if !provider.isEmpty {
       clauses.append("e.provider = ?")
       args.append(provider)
@@ -562,7 +592,7 @@ public actor Store {
       e.host
       """
 
-    let key = try countKey(from, to, provider, model, account, host, bindings, hints)
+    let key = try countKey(from, to, provider, model, account, host, excludedProviders, bindings, hints)
     func matches(_ row: OpaquePointer) -> Bool {
       let resolved = Self.resolveAccount(
         provider: Self.colText(row, 0) ?? "", session: Self.colText(row, 1) ?? "",
@@ -707,10 +737,12 @@ public actor Store {
   }
   public func todayAnalytics(
     from: Date, to: Date, prices: [Price],
+    excludedProviders: Set<String> = [],
     bindings: [String: String] = [:], hints: [String: String] = [:]
   ) throws -> AnalyticsSnapshot {
     try analytics(
-      from: from, to: to, range: .day1, bindings: bindings, hints: hints, prices: prices)
+      from: from, to: to, range: .day1, excludedProviders: excludedProviders,
+      bindings: bindings, hints: hints, prices: prices)
   }
   public func remotePricing() throws -> RemotePricingSnapshot? {
     try db.get("remote_pricing")
@@ -1094,7 +1126,7 @@ public actor Store {
     }
     func homeRoots(base: URL, host: String?, defaultAgyAccount: String?) -> [ScanRoot] {
       let standard = [
-        ".codex/sessions", ".codex/archived_sessions", ".gemini/antigravity/conversations",
+        ".codex/sessions", ".codex/archived_sessions", ".claude/projects", ".gemini/antigravity/conversations",
         ".gemini/antigravity-cli/conversations",
       ].map { ScanRoot(url: base.appendingPathComponent($0), host: host, defaultAgyAccount: defaultAgyAccount) }
       let profiles = base.appendingPathComponent(".t3/userdata/providers/antigravity")
@@ -1136,11 +1168,14 @@ public actor Store {
       let metaTag = (entry.host ?? "") + "|" + (entry.defaultAgyAccount ?? "")
       for case let url as URL in it {
         try Task.checkCancellation()
-        let agy = url.pathExtension == "db"
+        let claudeProject = url.path.contains("/.claude/projects/")
+        let agy = !claudeProject && url.pathExtension == "db"
         guard agy || url.pathExtension == "jsonl",
           (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
         else { continue }
-        let kind = agy ? "Antigravity" : "Codex"
+        let claude = !agy && (claudeProject ||
+          (extra.contains(root) && Claude.isClaudeJSONL(url)))
+        let kind = agy ? "Antigravity" : claude ? "Claude Code" : "Codex"
         report.counts[kind, default: 0] += 1
         do {
           let key = "cursor:" + Data(SHA256.hash(data: Data(url.path.utf8))).base64EncodedString()
@@ -1154,8 +1189,9 @@ public actor Store {
           if agy, let wal = try? fm.attributesOfItem(atPath: url.path + "-wal") {
             stamp += fingerprint(wal)
           }
-          if !metaTag.isEmpty && metaTag != "|" {
-            stamp += "|meta:" + metaTag
+          let fileMetaTag = claude ? (metaTag + "|parser:claude-v1") : metaTag
+          if !fileMetaTag.isEmpty && fileMetaTag != "|" {
+            stamp += "|meta:" + fileMetaTag
           }
           if entry.host == nil, recent.count < 48, let modified = attrs[.modificationDate] as? Date,
             Date().timeIntervalSince(modified) < 3600
@@ -1178,7 +1214,8 @@ public actor Store {
             cursor = Cursor()
           }
           var events = try autoreleasepool {
-            try agy ? AGY.read(url, cursor: &cursor) : Codex.read(url, cursor: &cursor)
+            if claude { return try Claude.read(url, cursor: &cursor) }
+            return try agy ? AGY.read(url, cursor: &cursor) : Codex.read(url, cursor: &cursor)
           }
           if entry.host != nil || (agy && entry.defaultAgyAccount != nil) {
             for idx in events.indices {

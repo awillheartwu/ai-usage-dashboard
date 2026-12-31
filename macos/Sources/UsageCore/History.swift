@@ -869,6 +869,8 @@ public enum History {
     switch normalized {
     case "openai", "codex":
       return "Codex"
+    case "anthropic", "claude", "claude code":
+      return "Claude Code"
     case "deepseek", "ds4":
       return "DeepSeek"
     case "antigravity", "agy", "google-antigravity":

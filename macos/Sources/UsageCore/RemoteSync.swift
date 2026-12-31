@@ -118,9 +118,14 @@ public struct RemoteSyncStatus: Sendable, Equatable {
 }
 
 public enum RemoteSync {
-  /// Strict read-only whitelist: Codex session JSONLs, Antigravity SQLite DBs (+WAL/SHM),
+  /// Strict read-only whitelist: Codex and Claude Code session JSONLs, Antigravity SQLite DBs (+WAL/SHM),
   /// and T3 ACP auth logs for attribution. Explicitly excludes all credentials, tokens, and symlinks.
   public static let includeArguments: [String] = [
+    "--include=/.claude/",
+    "--include=/.claude/projects/",
+    "--include=/.claude/projects/*.jsonl",
+    "--include=/.claude/projects/**/",
+    "--include=/.claude/projects/**/*.jsonl",
     "--include=/.codex/",
     "--include=/.codex/sessions/",
     "--include=/.codex/sessions/*.jsonl",
@@ -173,7 +178,7 @@ public enum RemoteSync {
   public static func countSessionFiles(in mirrorHome: URL) -> Int {
     let fm = FileManager.default
     let roots = [
-      ".codex/sessions", ".codex/archived_sessions",
+      ".codex/sessions", ".codex/archived_sessions", ".claude/projects",
       ".gemini/antigravity/conversations", ".gemini/antigravity-cli/conversations",
     ].map { mirrorHome.appendingPathComponent($0) }
     let profiles = mirrorHome.appendingPathComponent(".t3/userdata/providers/antigravity")
@@ -187,7 +192,7 @@ public enum RemoteSync {
       else { continue }
       for case let url as URL in it {
         let ext = url.pathExtension
-        if (ext == "jsonl" || ext == "db"),
+        if (ext == "jsonl" || (ext == "db" && !root.path.hasSuffix("/.claude/projects"))),
           (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
         {
           count += 1

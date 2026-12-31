@@ -92,12 +92,13 @@ enum Audit {
     let now = Date()
     d.now = now
     d.lastScan = now
-    d.prefs.sources = ["codex", "agy", "deepseek"]
+    d.prefs.sources = ["codex", "claude", "agy", "deepseek"]
     d.prefs.slots = [0, 1]
-    d.prefs.menuProviders = ["codex", "agy", "web", "deepseek"]
+    d.prefs.menuProviders = ["codex", "claude", "agy", "web", "deepseek"]
     d.prefs.menuDisplayMode = .multiProvider
     d.prefs.showQuotaRail = true
     d.prefs.activeAgyAccount = "agy"
+    d.prefs.activeClaudeAccount = "claude-main"
     d.prefs.enableThirdPartyFallback = true
     d.prefs.autoSupplementHistory = false
     d.prefs.prices = [
@@ -110,8 +111,8 @@ enum Audit {
     d.openCodexStatusText = "已就绪 · DeepSeek 降级可用"
     d.ccSwitchFallbackStatusText = "已就绪 · 仅只读读取"
     var scanReport = Scan()
-    scanReport.counts = ["Codex": 24, "Antigravity": 18]
-    scanReport.errors = ["Codex": 0, "Antigravity": 0]
+    scanReport.counts = ["Codex": 24, "Claude Code": 14, "Antigravity": 18]
+    scanReport.errors = ["Codex": 0, "Claude Code": 0, "Antigravity": 0]
     scanReport.changes = 12
     d.report = scanReport
 
@@ -125,6 +126,16 @@ enum Audit {
           Bucket("7d", 36, now.addingTimeInterval(432000)),
         ],
         time: now, sourceTag: "实时 OAuth"),
+      Quota(
+        "claude-main", "Claude Code", "主号 · Pro",
+        [
+          Bucket(
+            "5h", 78, now.addingTimeInterval(10800),
+            burnRatePerHour: 6.4, estimatedDepletion: now.addingTimeInterval(43800)),
+          Bucket("7d", 62, now.addingTimeInterval(388800)),
+        ],
+        time: now.addingTimeInterval(-180), sourceTag: "本地缓存", accountId: "main",
+        accountLabel: "主号"),
       Quota(
         "agy", "Antigravity", "主号 · 实时 CLI",
         [
@@ -192,6 +203,8 @@ enum Audit {
     let specs: [(provider: String, model: String, account: String?, baseIn: Int, hitRatio: Double, baseOut: Int, ttft: Int, dur: Int)] = [
       ("Codex", "gpt-5.3-codex", "主号", 32_000, 0.84, 1_450, 520, 2_850),
       ("Codex", "gpt-5.4", "主号", 26_500, 0.78, 1_280, 610, 3_420),
+      ("Claude Code", "claude-opus-4-6", "主号", 34_200, 0.86, 1_580, 680, 3_240),
+      ("Claude Code", "claude-sonnet-4-6", "主号", 24_600, 0.81, 1_310, 540, 2_490),
       ("Antigravity", "gemini-2.5-pro", "主号", 28_400, 0.75, 1_620, 710, 3_680),
       ("Antigravity", "claude-sonnet-4-6", "小号", 21_000, 0.72, 1_190, 890, 4_150),
       ("Antigravity", "gemini-2.5-flash", "三号", 18_200, 0.79, 980, 440, 1_960),
@@ -253,6 +266,9 @@ enum Audit {
           model: "gpt-4o-mini", input: 0.15, read: 0.075, write: 0, output: 0.60,
           currency: "USD", isBuiltin: true),
         Price(
+          model: "claude-opus-4-6", input: 15.00, read: 1.50, write: 18.75, output: 75.00,
+          currency: "USD", isBuiltin: true),
+        Price(
           model: "claude-3-7-sonnet", input: 3.00, read: 0.30, write: 3.75, output: 15.00,
           currency: "USD", isBuiltin: true),
         Price(
@@ -277,12 +293,13 @@ enum Audit {
       let fresh = Dashboard(isolated: true)
       fresh.now = now
       fresh.lastScan = now
-      fresh.prefs.sources = includeDeepSeek ? ["codex", "agy", "deepseek"] : ["codex", "agy"]
+      fresh.prefs.sources = includeDeepSeek ? ["codex", "claude", "agy", "deepseek"] : ["codex", "claude", "agy"]
       fresh.prefs.slots = [0, 1]
-      fresh.prefs.menuProviders = ["codex", "agy", "web", "deepseek"]
+      fresh.prefs.menuProviders = ["codex", "claude", "agy", "web", "deepseek"]
       fresh.prefs.menuDisplayMode = .multiProvider
       fresh.prefs.showQuotaRail = true
       fresh.prefs.activeAgyAccount = "agy"
+      fresh.prefs.activeClaudeAccount = "claude-main"
       fresh.prefs.appearance = appearance
       fresh.prefs.uiScale = uiScale
       fresh.prefs.displayCurrency = displayCurrency

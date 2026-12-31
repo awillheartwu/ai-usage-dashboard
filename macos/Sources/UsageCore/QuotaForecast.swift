@@ -314,6 +314,9 @@ public enum QuotaForecastEngine {
   }
 
   public static func canonicalProvider(for quota: Quota) -> String {
+    if quota.id == "claude" || quota.id.hasPrefix("claude-") || quota.title.lowercased().contains("claude") {
+      return "Claude Code"
+    }
     if quota.id == "codex" || quota.title.lowercased().contains("codex") { return "Codex" }
     if quota.id == "agy" || quota.id.hasPrefix("agy-") || quota.id.hasPrefix("manager-")
       || quota.title.lowercased().contains("antigravity")

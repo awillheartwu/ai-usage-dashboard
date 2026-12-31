@@ -2,6 +2,8 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveConfig } from "./src/config.mjs";
+import { ClaudeUsageSource } from "./src/sources/claude-usage.mjs";
+import { ClaudeQuotaSource } from "./src/sources/claude-quota.mjs";
 import { DashboardService } from "./src/dashboard.mjs";
 import { createHttpServer } from "./src/http.mjs";
 import { OpenCodexSource } from "./src/sources/opencodex.mjs";
@@ -23,6 +25,8 @@ const geminiWebQuota = new GeminiWebQuotaSource(config);
 const dashboard = new DashboardService({
   config,
   opencodex,
+  claudeUsage: new ClaudeUsageSource(config),
+  claudeQuota: new ClaudeQuotaSource(config),
   antigravityUsage,
   antigravityQuota,
   antigravityAccounts,

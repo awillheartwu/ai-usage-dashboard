@@ -234,6 +234,38 @@ struct SettingsView: View {
     )
   }
 
+  private func providerModuleToggle(key: String, label: String, brand: ProviderBrand) -> some View {
+    let isVisible = d.isProviderVisible(key)
+    return Button {
+      d.setProviderVisible(key, !isVisible)
+    } label: {
+      HStack(spacing: 5) {
+        if isVisible {
+          Image(systemName: "checkmark")
+            .font(.system(size: scaled(10.5, factor: uiScale), weight: .bold))
+        }
+        ProviderLogo(brand: brand, size: scaled(14.5, factor: uiScale))
+          .opacity(isVisible ? 1.0 : 0.45)
+        Text(label)
+          .font(.system(size: scaled(12.5, factor: uiScale), weight: isVisible ? .semibold : .medium))
+      }
+      .foregroundStyle(isVisible ? AppTheme.textPrimary : AppTheme.textTertiary)
+      .padding(.horizontal, 9.5)
+      .padding(.vertical, 5.5)
+      .background(
+        isVisible ? brand.softColor : AppTheme.surfaceSecondary,
+        in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+          .strokeBorder(isVisible ? brand.accentColor.opacity(0.45) : AppTheme.border, lineWidth: 0.85)
+      )
+      .plainHitTarget(cornerRadius: 7.5, showHoverEffect: !isVisible)
+      .fixedSize(horizontal: true, vertical: false)
+    }
+    .buttonStyle(.plain)
+    .help(isVisible ? "点击隐藏「\(label)」的全链路展示" : "点击恢复「\(label)」的全链路展示")
+  }
+
   private func menuProviderToggle(key: String, label: String, brand: ProviderBrand) -> some View {
     let isChecked = d.prefs.menuProviders.contains(key)
     return Button {
@@ -255,8 +287,8 @@ struct SettingsView: View {
           .font(.system(size: scaled(12.5, factor: uiScale), weight: isChecked ? .semibold : .medium))
       }
       .foregroundStyle(isChecked ? AppTheme.textPrimary : AppTheme.textSecondary)
-      .padding(.horizontal, 11)
-      .padding(.vertical, 6)
+      .padding(.horizontal, 9.5)
+      .padding(.vertical, 5.5)
       .background(
         isChecked ? AppTheme.accentSoft : AppTheme.surfaceSecondary,
         in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
@@ -265,6 +297,7 @@ struct SettingsView: View {
           .strokeBorder(isChecked ? AppTheme.accent.opacity(0.45) : AppTheme.border, lineWidth: 0.85)
       )
       .plainHitTarget(cornerRadius: 7.5, showHoverEffect: !isChecked)
+      .fixedSize(horizontal: true, vertical: false)
     }
     .buttonStyle(.plain)
   }
@@ -306,11 +339,38 @@ struct SettingsView: View {
         privacyTrustCard
 
         // 2. Menu Bar & Appearance
-        SettingsGroupCard(title: "菜单栏与外观定制") {
-          Text("更改即时生效")
-            .font(.system(size: scaled(11.5, factor: uiScale)))
-            .foregroundStyle(AppTheme.textTertiary)
+        SettingsGroupCard(title: "板块展示与菜单栏外观") {
+          HStack(spacing: 8) {
+            if !d.prefs.hiddenProviders.isEmpty {
+              Button("恢复全部板块") {
+                d.prefs.hiddenProviders.removeAll()
+              }
+              .buttonStyle(.link)
+              .font(.system(size: scaled(11.5, factor: uiScale), weight: .medium))
+            }
+            Text("更改即时生效")
+              .font(.system(size: scaled(11.5, factor: uiScale)))
+              .foregroundStyle(AppTheme.textTertiary)
+          }
         } content: {
+          SettingsRow(
+            title: "板块全链路展示",
+            subtitle: "取消勾选后全链路隐藏该供应商并停止刷新（不删本地历史，随时可恢复）"
+          ) {
+            ViewThatFits(in: .horizontal) {
+              HStack(spacing: 6) {
+                ForEach(Dashboard.allProviderModules, id: \.key) { mod in
+                  providerModuleToggle(key: mod.key, label: mod.shortLabel, brand: mod.brand)
+                }
+              }
+              WrappingHStack(spacing: 6, rowSpacing: 6) {
+                ForEach(Dashboard.allProviderModules, id: \.key) { mod in
+                  providerModuleToggle(key: mod.key, label: mod.shortLabel, brand: mod.brand)
+                }
+              }
+            }
+          }
+
           SettingsRow(
             title: "菜单栏显示形态",
             subtitle: "支持多供应商并行、单源数值或极简多图标（适合刘海屏）"
@@ -327,13 +387,32 @@ struct SettingsView: View {
 
           SettingsRow(
             title: "并行显示供应商",
-            subtitle: "在「多供应商并行」与「极简图标」模式下常驻顶部菜单栏"
+            subtitle: "在「多供应商并行」与「极简图标」模式下常驻顶部菜单栏（仅显示已启用展示的板块）"
           ) {
-            HStack(spacing: 7) {
-              menuProviderToggle(key: "codex", label: "Codex", brand: .codex)
-              menuProviderToggle(key: "agy", label: "AGY", brand: .agy)
-              menuProviderToggle(key: "web", label: "Gemini", brand: .gemini)
-              menuProviderToggle(key: "deepseek", label: "DeepSeek", brand: .deepseek)
+            let visibleMenuItems: [(key: String, label: String, brand: ProviderBrand)] = [
+              ("codex", "Codex", .codex),
+              ("claude", "Claude", .claude),
+              ("agy", "AGY", .agy),
+              ("web", "Gemini", .gemini),
+              ("deepseek", "DeepSeek", .deepseek),
+            ].filter { d.isProviderVisible($0.key) }
+            if visibleMenuItems.isEmpty {
+              Text("已隐藏全部板块")
+                .font(.system(size: scaled(12, factor: uiScale)))
+                .foregroundStyle(AppTheme.textTertiary)
+            } else {
+              ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                  ForEach(visibleMenuItems, id: \.key) { item in
+                    menuProviderToggle(key: item.key, label: item.label, brand: item.brand)
+                  }
+                }
+                WrappingHStack(spacing: 6, rowSpacing: 6) {
+                  ForEach(visibleMenuItems, id: \.key) { item in
+                    menuProviderToggle(key: item.key, label: item.label, brand: item.brand)
+                  }
+                }
+              }
             }
           }
 
@@ -565,15 +644,22 @@ struct SettingsView: View {
               .controlSize(.small)
           }
 
-          ForEach(Array(["codex", "agy", "deepseek"].enumerated()), id: \.element) { idx, id in
+          let visibleSourceIds = ["codex", "claude", "agy", "deepseek"].filter { d.isProviderVisible($0) }
+          ForEach(Array(visibleSourceIds.enumerated()), id: \.element) { idx, id in
             let brand = ProviderBrand.from(id)
             let isOn = d.prefs.sources.contains(id)
             let err = d.errors[id]
+            let defaultSub: String = {
+              if id == "claude" {
+                return isOn ? "本地只读 ~/.claude.json 缓存，零网络请求" : "已暂停读取 Claude Code 本地缓存"
+              }
+              return isOn ? "已启用本地只读额度查询" : "已暂停此数据源轮询"
+            }()
             SettingsRow(
               title: title(id),
-              subtitle: err ?? (isOn ? "已启用本地只读额度查询" : "已暂停此数据源轮询"),
+              subtitle: err ?? defaultSub,
               led: !isOn ? .inactive : (err == nil ? .ok : .warn),
-              showDivider: idx < 2
+              showDivider: idx < visibleSourceIds.count - 1
             ) {
               HStack(spacing: 10) {
                 ProviderLogo(brand: brand, size: scaled(15, factor: uiScale))
@@ -600,6 +686,7 @@ struct SettingsView: View {
         }
 
         // 4. Gemini Web Configuration
+        if d.isProviderVisible("gemini") {
         SettingsGroupCard(title: "Gemini 网页额度配置 · 每 \(d.prefs.geminiWebIntervalMinutes) 分钟") {
           HStack(spacing: 8) {
             Picker("Gemini 轮询间隔", selection: $state.prefs.geminiWebIntervalMinutes) {
@@ -747,17 +834,25 @@ struct SettingsView: View {
             }
           }
         }
+        }
 
         // 5. DeepSeek Keychain & AGY Manager Snapshots
+        if d.isProviderVisible("deepseek") || d.isProviderVisible("agy") {
         SettingsGroupCard(title: "DeepSeek 钥匙串与 AGY Manager 快照") {
           HStack(spacing: 8) {
-            ProviderLogo(brand: .deepseek, size: scaled(15, factor: uiScale))
-            ProviderLogo(brand: .agy, size: scaled(15, factor: uiScale))
+            if d.isProviderVisible("deepseek") {
+              ProviderLogo(brand: .deepseek, size: scaled(15, factor: uiScale))
+            }
+            if d.isProviderVisible("agy") {
+              ProviderLogo(brand: .agy, size: scaled(15, factor: uiScale))
+            }
           }
         } content: {
+          if d.isProviderVisible("deepseek") {
           SettingsRow(
             title: "DeepSeek API Key",
-            subtitle: "仅加密存储于 macOS 系统钥匙串（Keychain），每 15 分钟只读查询账户余额"
+            subtitle: "仅加密存储于 macOS 系统钥匙串（Keychain），每 15 分钟只读查询账户余额",
+            showDivider: d.isProviderVisible("agy")
           ) {
             HStack(spacing: 8) {
               SecureField("sk-…", text: $deepSeekKey)
@@ -794,7 +889,9 @@ struct SettingsView: View {
               .controlSize(.regular)
             }
           }
+          }
 
+          if d.isProviderVisible("agy") {
           SettingsRow(
             title: "添加 AGY Manager 多账号快照",
             subtitle: "只读解析账号 JSON 中的额度字段，绝不使用其中的 OAuth 令牌、绝不切换账号",
@@ -849,6 +946,8 @@ struct SettingsView: View {
               }
             }
           }
+          }
+        }
         }
 
         // 6. Local History Retention & Archiving
@@ -1337,6 +1436,15 @@ struct SettingsView: View {
       .labelsHidden()
       .frame(width: scaled(108, factor: uiScale))
 
+    case "claude":
+      Picker("Claude Code 刷新间隔", selection: $state.prefs.claudeIntervalMinutes) {
+        ForEach([2, 5, 10, 15, 30, 60], id: \.self) { m in
+          Text("每 \(m) 分钟").tag(m)
+        }
+      }
+      .labelsHidden()
+      .frame(width: scaled(108, factor: uiScale))
+
     case "agy":
       Picker("AGY 轮询间隔", selection: $state.prefs.agyIntervalMinutes) {
         ForEach([5, 10, 15, 30, 60], id: \.self) { m in
@@ -1408,6 +1516,27 @@ struct SourcesView: View {
               Button("关闭") { d.note = "" }
                 .buttonStyle(.link)
                 .font(.system(size: scaled(12, factor: uiScale)))
+            }
+          }
+        }
+
+        // 0. Hidden modules banner in SourcesView so user can always restore in one click
+        if !d.hiddenProviderLabels.isEmpty {
+          SurfaceCard(padding: 11, background: AppTheme.surfaceSecondary, border: AppTheme.border) {
+            HStack(spacing: 10) {
+              Image(systemName: "eye.slash")
+                .font(.system(size: scaled(13, factor: uiScale)))
+                .foregroundStyle(AppTheme.textSecondary)
+              Text("已全链路隐藏板块：\(d.hiddenProviderLabels.joined(separator: "、"))")
+                .font(.system(size: scaled(12.5, factor: uiScale), weight: .medium))
+                .foregroundStyle(AppTheme.textSecondary)
+              Spacer()
+              Button("前往设置管理") { d.section = .settings }
+                .buttonStyle(.link)
+                .font(.system(size: scaled(12, factor: uiScale)))
+              Button("全部恢复") { d.prefs.hiddenProviders.removeAll() }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
           }
         }
@@ -1523,14 +1652,25 @@ struct SourcesView: View {
           .controlSize(.regular)
           .disabled(d.scanning)
         } content: {
-          ForEach(["Codex", "Antigravity"], id: \.self) { name in
+          let visibleScanSources: [(name: String, moduleKey: String)] = [
+            ("Codex", "codex"),
+            ("Claude Code", "claude"),
+            ("Antigravity", "agy"),
+          ].filter { d.isProviderVisible($0.moduleKey) }
+          ForEach(visibleScanSources, id: \.name) { item in
+            let name = item.name
             let files = d.report.counts[name] ?? 0
             let errs = d.report.errors[name] ?? 0
+            let sub: String = {
+              switch name {
+              case "Codex": "扫描 ~/.codex/sessions 活动与归档 JSONL 会话"
+              case "Claude Code": "扫描 ~/.claude/projects/**/*.jsonl 活动与子代理会话"
+              default: "扫描 Antigravity 原生、CLI 及 T3 ACP 本地会话库"
+              }
+            }()
             SettingsRow(
               title: name,
-              subtitle: name == "Codex"
-                ? "扫描 ~/.codex/sessions 活动与归档 JSONL 会话"
-                : "扫描 Antigravity 原生、CLI 及 T3 ACP 本地会话库",
+              subtitle: sub,
               led: errs > 0 ? .warn : .ok
             ) {
               HStack(spacing: 8) {
@@ -1611,7 +1751,7 @@ struct SourcesView: View {
           if d.prefs.remoteHosts.isEmpty {
             SettingsRow(
               title: "尚未配置远程机器",
-              subtitle: "通过本机免密 SSH 单向只读拉取 WSL / Linux / 远程 Mac 的 Codex 与 AGY 会话日志；绝不拉取登录凭据或密钥，额度仍在本地查询。",
+              subtitle: "通过本机免密 SSH 单向只读拉取 WSL / Linux / 远程 Mac 的 Codex、Claude Code 与 AGY 会话日志；绝不拉取登录凭据或密钥，额度仍在本地查询。",
               led: .inactive,
               showDivider: false
             ) {
@@ -1741,6 +1881,7 @@ struct SourcesView: View {
             .controlSize(.regular)
         } content: {
           // 2.1 Codex
+          if d.isProviderVisible("codex") {
           let codexQ = d.codexQuota
           let codexErr = d.errors["codex"]
           let codexLoading = d.active.contains("codex")
@@ -1751,7 +1892,9 @@ struct SourcesView: View {
               if let codexErr { return "\(mode) · 异常：\(codexErr)" }
               return mode
             }(),
-            led: codexLoading ? .warn : (codexErr != nil ? .error : (codexQ != nil ? .ok : .warn))
+            led: codexLoading ? .warn : (codexErr != nil ? .error : (codexQ != nil ? .ok : .warn)),
+            showDivider: d.isProviderVisible("claude") || d.isProviderVisible("agy")
+              || d.isProviderVisible("gemini") || d.isProviderVisible("deepseek")
           ) {
             if let codexQ {
               if !codexQ.detail.isEmpty {
@@ -1787,7 +1930,88 @@ struct SourcesView: View {
             }
           }
 
+          // 2.1.5 Claude Code
+          }
+          if d.isProviderVisible("claude") {
+          let claudeEnabled = d.prefs.sources.contains("claude")
+          let claudeList = d.claudeAccountQuotas
+          let claudeErr = d.errors["claude"]
+          let claudeLoading = d.active.contains("claude")
+          sourceAccountRow(
+            title: "Claude Code",
+            subtitle: {
+              let base = "100% 本地只读 ~/.claude.json 用量缓存，零凭据、零外网请求 · 每 \(d.prefs.claudeIntervalMinutes) 分钟读取"
+              if !claudeEnabled { return "已暂停读取 Claude Code 本地缓存 · 开启后自动只读解析 ~/.claude.json" }
+              if let claudeErr { return "\(base) · 异常：\(claudeErr)" }
+              return base
+            }(),
+            led: !claudeEnabled
+              ? .inactive
+              : (claudeLoading ? .warn : (claudeErr != nil ? .error : (!claudeList.isEmpty ? .ok : .warn))),
+            showDivider: d.isProviderVisible("agy") || d.isProviderVisible("gemini")
+              || d.isProviderVisible("deepseek")
+          ) {
+            if claudeList.isEmpty {
+              BadgePill(
+                text: claudeEnabled ? "等待 ~/.claude.json 缓存" : "已关闭",
+                tone: .neutral, compact: true)
+            } else {
+              ForEach(Array(claudeList.enumerated()), id: \.element.id) { idx, acc in
+                let label = acc.accountLabel?.isEmpty == false
+                  ? acc.accountLabel!
+                  : (acc.id == "claude" ? "主号" : "账号 \(idx + 1)")
+                let tag = acc.sourceTag?.isEmpty == false ? acc.sourceTag! : ClaudeQuota.cacheTag
+                let detailText = acc.detail.isEmpty ? "\(label) · \(tag)" : "\(acc.detail) · \(tag)"
+                BadgePill(
+                  text: detailText,
+                  icon: "doc.text.fill",
+                  tone: acc.isStale ? .amber : .coral,
+                  compact: true)
+              }
+            }
+          } trailing: {
+            HStack(spacing: 8) {
+              ProviderLogo(brand: .claude, size: scaled(15, factor: uiScale))
+              if claudeLoading {
+                ProgressView().controlSize(.small)
+              } else if let t = claudeList.map(\.time).max() {
+                Text(t.formatted(date: .omitted, time: .shortened))
+                  .font(.system(size: scaled(11.5, factor: uiScale), design: .monospaced))
+                  .foregroundStyle(AppTheme.textSecondary)
+              }
+              Button {
+                d.setSource("claude", enabled: true)
+                d.refresh(manual: true)
+              } label: {
+                Label("刷新缓存", systemImage: "arrow.clockwise")
+                  .font(.system(size: scaled(11.5, factor: uiScale), weight: .medium))
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+
+              Toggle(
+                "",
+                isOn: Binding(
+                  get: { d.prefs.sources.contains("claude") },
+                  set: { v in
+                    d.setSource("claude", enabled: v)
+                    Task {
+                      await d.save()
+                      if v { d.refresh(manual: false) }
+                    }
+                  }
+                )
+              )
+              .labelsHidden()
+              .toggleStyle(.switch)
+              .controlSize(.small)
+              .accessibilityLabel("启用 Claude Code 本地额度缓存")
+            }
+          }
+
           // 2.2 Antigravity
+          }
+          if d.isProviderVisible("agy") {
           let agyEnabled = d.prefs.sources.contains("agy")
           let agyList = d.agyAccountQuotas
           let agyErr = d.errors["agy"]
@@ -1906,13 +2130,17 @@ struct SourcesView: View {
             .padding(.horizontal, 15)
             .padding(.bottom, 12)
 
-            Rectangle()
-              .fill(AppTheme.borderSoft)
-              .frame(height: 0.75)
-              .padding(.leading, 15)
+            if d.isProviderVisible("gemini") || d.isProviderVisible("deepseek") {
+              Rectangle()
+                .fill(AppTheme.borderSoft)
+                .frame(height: 0.75)
+                .padding(.leading, 15)
+            }
+          }
           }
 
           // 2.3 Gemini Web
+          if d.isProviderVisible("gemini") {
           let geminiList = d.geminiWebQuotas
           let webIds = d.enabled.filter { $0.hasPrefix("web-") }
           let geminiErr = webIds.compactMap { d.errors[$0] }.first
@@ -1930,7 +2158,8 @@ struct SourcesView: View {
               if let geminiErr { return "\(base) · 异常：\(geminiErr)" }
               return base
             }(),
-            led: geminiLoading ? .warn : (geminiErr != nil ? .error : (!geminiList.isEmpty ? .ok : .warn))
+            led: geminiLoading ? .warn : (geminiErr != nil ? .error : (!geminiList.isEmpty ? .ok : .warn)),
+            showDivider: d.isProviderVisible("deepseek")
           ) {
             if geminiList.isEmpty && pendingSlots.isEmpty {
               BadgePill(text: "尚未添加账号槽位", tone: .neutral, compact: true)
@@ -1992,6 +2221,8 @@ struct SourcesView: View {
           }
 
           // 2.4 DeepSeek
+          }
+          if d.isProviderVisible("deepseek") {
           let dsQ = d.deepSeekQuota
           let dsErr = d.errors["deepseek"]
           let dsLoading = d.active.contains("deepseek")
@@ -2042,6 +2273,22 @@ struct SourcesView: View {
               }
               .buttonStyle(.bordered)
               .controlSize(.small)
+            }
+          }
+          }
+          if !d.isProviderVisible("codex") && !d.isProviderVisible("claude")
+            && !d.isProviderVisible("agy") && !d.isProviderVisible("gemini")
+            && !d.isProviderVisible("deepseek")
+          {
+            SettingsRow(
+              title: "已隐藏全部板块",
+              subtitle: "在「设置 → 板块全链路展示」重新勾选任意供应商即可恢复显示与刷新",
+              led: .inactive,
+              showDivider: false
+            ) {
+              Button("全部恢复") { d.prefs.hiddenProviders.removeAll() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
             }
           }
         }
@@ -2239,7 +2486,7 @@ struct SourcesView: View {
           VStack(alignment: .leading, spacing: 2) {
             Text(editingRemoteID == nil ? "添加远程机器（SSH 只读同步）" : "编辑远程机器")
               .font(.system(size: scaled(15.5, factor: uiScale), weight: .bold))
-            Text("单向增量拉取远端 Codex 与 AGY 会话日志，绝不拉取登录凭据")
+            Text("单向增量拉取远端 Codex、Claude Code 与 AGY 会话日志，绝不拉取登录凭据")
               .font(.system(size: scaled(12, factor: uiScale)))
               .foregroundStyle(AppTheme.textSecondary)
           }
@@ -2322,8 +2569,8 @@ struct SourcesView: View {
 
         Text(
           remoteAuthModeInput == .password
-            ? "仅单向只读同步 ~/.codex、~/.gemini 与 ~/.t3 下的会话及归属日志。密码仅存于 macOS 钥匙串，通过临时 SSH_ASKPASS 传递并用完即删，仍严格校验 ~/.ssh/known_hosts 主机指纹。"
-            : "仅单向只读同步 ~/.codex、~/.gemini 与 ~/.t3 下的会话及归属日志，使用系统免密 SSH（BatchMode=yes）。远端离线时自动保留本地已统计数据。"
+            ? "仅单向只读同步 ~/.codex、~/.claude/projects、~/.gemini 与 ~/.t3 下的会话及归属日志。密码仅存于 macOS 钥匙串，通过临时 SSH_ASKPASS 传递并用完即删，仍严格校验 ~/.ssh/known_hosts 主机指纹。"
+            : "仅单向只读同步 ~/.codex、~/.claude/projects、~/.gemini 与 ~/.t3 下的会话及归属日志，使用系统免密 SSH（BatchMode=yes）。远端离线时自动保留本地已统计数据。"
         )
         .font(.system(size: scaled(11.5, factor: uiScale)))
         .foregroundStyle(AppTheme.textTertiary)

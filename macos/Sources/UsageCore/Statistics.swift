@@ -78,6 +78,10 @@ public enum DefaultPrices {
     Price(model: "gpt-4.1", input: 2.00, read: 0.50, output: 8.00, isBuiltin: true),
     Price(model: "o3", input: 2.00, read: 0.50, output: 8.00, isBuiltin: true),
     Price(model: "o4-mini", input: 1.10, read: 0.275, output: 4.40, isBuiltin: true),
+    // Family estimates, overridable by synced or custom prices.
+    Price(model: "claude-opus-5-6", input: 15.00, read: 1.50, write: 18.75, output: 75.00, isBuiltin: true),
+    Price(model: "claude-sonnet-5-6", input: 3.00, read: 0.30, write: 3.75, output: 15.00, isBuiltin: true),
+    Price(model: "claude-haiku-5-5", input: 0.80, read: 0.08, write: 1.00, output: 4.00, isBuiltin: true),
     Price(model: "claude-opus-4-6", input: 15.00, read: 1.50, write: 18.75, output: 75.00, isBuiltin: true),
     Price(model: "claude-opus-4-5", input: 15.00, read: 1.50, write: 18.75, output: 75.00, isBuiltin: true),
     Price(model: "claude-sonnet-4-6", input: 3.00, read: 0.30, write: 3.75, output: 15.00, isBuiltin: true),
