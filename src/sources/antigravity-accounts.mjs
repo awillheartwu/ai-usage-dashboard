@@ -412,6 +412,9 @@ export class AntigravityAccounts {
         continue;
       }
       for (const file of files) {
+        // Native timestamps must not override T3 ownership or resolve a T3 conflict.
+        const sessionId = file.slice(0, -3);
+        if (t3Found.has(sessionId.toLowerCase())) continue;
         let mtimeMs = now;
         try {
           mtimeMs = fs.statSync(path.join(dir, file)).mtimeMs;
@@ -423,7 +426,7 @@ export class AntigravityAccounts {
           if (entry.since <= mtimeMs) accountId = entry.accountId;
           else break;
         }
-        if (accountId) map.set(file.slice(0, -3), accountId);
+        if (accountId) map.set(sessionId, accountId);
       }
     }
     return map;

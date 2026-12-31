@@ -988,20 +988,22 @@ struct UsageWidgetView: View {
   private var largeView: some View {
     let snapshot = entry.snapshot
     let threshold = snapshot?.threshold ?? 15
-    let visible = Array((snapshot?.quotas ?? []).prefix(5))
+    let visible = Array((snapshot?.quotas ?? []).prefix(6))
     let overflow = max(0, (snapshot?.quotas.count ?? 0) - visible.count)
+    let isDense = visible.count >= 6
 
-    return VStack(alignment: .leading, spacing: 8) {
-      widgetHeader(snapshot: snapshot, compact: false, overflowCount: overflow)
+    return VStack(alignment: .leading, spacing: isDense ? 5.5 : 8) {
+      widgetHeader(snapshot: snapshot, compact: isDense, overflowCount: overflow)
 
       if let snapshot, !visible.isEmpty {
-        VStack(spacing: 6) {
+        VStack(spacing: isDense ? 4 : 6) {
           ForEach(visible) { quota in
             largeQuotaCard(
               quota: quota,
               threshold: threshold,
               referenceDate: snapshot.date,
-              fillHeight: visible.count >= 5
+              fillHeight: visible.count >= 5,
+              compact: isDense
             )
           }
         }
@@ -1010,20 +1012,21 @@ struct UsageWidgetView: View {
           Spacer(minLength: 4)
         }
 
-        largeFooter(snapshot: snapshot)
+        largeFooter(snapshot: snapshot, compact: isDense)
       } else {
         emptyState(compact: false)
       }
     }
     .padding(.horizontal, 14)
-    .padding(.vertical, 12)
+    .padding(.vertical, isDense ? 9 : 12)
   }
 
   private func largeQuotaCard(
     quota: Quota,
     threshold: Double,
     referenceDate: Date,
-    fillHeight: Bool
+    fillHeight: Bool,
+    compact: Bool = false
   ) -> some View {
     let brand = WidgetBrand.from(quota)
     let account = WidgetFormat.cleanAccount(quota)
@@ -1031,18 +1034,21 @@ struct UsageWidgetView: View {
       quota.buckets.isEmpty
       && !quota.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     let balance = hasBalanceDetail ? BalanceSummary.parse(quota.detail) : nil
+    let glyphSize: CGFloat = compact ? 14 : 16
+    let titleSize: CGFloat = compact ? 11.5 : 12
+    let metaSize: CGFloat = compact ? 9 : 9.5
 
-    return VStack(alignment: .leading, spacing: 4) {
+    return VStack(alignment: .leading, spacing: compact ? 2.5 : 4) {
       if let balance {
-        HStack(spacing: 6) {
+        HStack(spacing: compact ? 5 : 6) {
           ProviderGlyph(
             brand: brand,
             symbolOverride: balance.symbolName,
-            size: 16,
+            size: glyphSize,
             palette: palette
           )
           Text(quota.title)
-            .font(.system(size: 12, weight: .semibold))
+            .font(.system(size: titleSize, weight: .semibold))
             .foregroundStyle(.primary)
             .lineLimit(1)
             .layoutPriority(1)
@@ -1056,11 +1062,11 @@ struct UsageWidgetView: View {
               .frame(width: 5, height: 5)
               .widgetAccentable()
             Text(balance.isAvailable ? "可用" : "余额不足")
-              .font(.system(size: 9.5, weight: .medium))
+              .font(.system(size: metaSize, weight: .medium))
               .foregroundStyle(.secondary)
           }
           Text(balance.primaryAmount)
-            .font(.system(size: 13, weight: .bold).monospacedDigit())
+            .font(.system(size: compact ? 12 : 13, weight: .bold).monospacedDigit())
             .foregroundStyle(balance.isAvailable ? .primary : palette.warningColor)
             .widgetAccentable(!balance.isAvailable)
             .fixedSize()
@@ -1077,22 +1083,22 @@ struct UsageWidgetView: View {
             return list
           }()
           Text(detailParts.isEmpty ? "账户余额" : detailParts.joined(separator: " · "))
-            .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+            .font(.system(size: metaSize, weight: .medium).monospacedDigit())
             .foregroundStyle(palette.mutedText)
             .lineLimit(1)
           Spacer(minLength: 4)
           Text(WidgetFormat.clock(quota.time))
-            .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+            .font(.system(size: metaSize, weight: .medium).monospacedDigit())
             .foregroundStyle(quota.isStale ? palette.warningColor : palette.mutedText)
             .fixedSize()
         }
       } else {
         let picked = WidgetFormat.prioritizedBuckets(quota.buckets, threshold: threshold)
 
-        HStack(spacing: 6) {
-          ProviderGlyph(brand: brand, size: 16, palette: palette)
+        HStack(spacing: compact ? 5 : 6) {
+          ProviderGlyph(brand: brand, size: glyphSize, palette: palette)
           Text(quota.title)
-            .font(.system(size: 12, weight: .semibold))
+            .font(.system(size: titleSize, weight: .semibold))
             .foregroundStyle(.primary)
             .lineLimit(1)
             .layoutPriority(1)
@@ -1105,25 +1111,25 @@ struct UsageWidgetView: View {
             let isLow = primary.remaining <= threshold
             let statusColor = palette.statusColor(remaining: primary.remaining, threshold: threshold)
             HStack(spacing: 3.5) {
-              Text(WidgetFormat.bucketLabel(primary.name, compact: false))
-                .font(.system(size: 9.5, weight: .medium))
+              Text(WidgetFormat.bucketLabel(primary.name, compact: compact))
+                .font(.system(size: metaSize, weight: .medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
               if isLow {
                 Image(systemName: "exclamationmark.circle.fill")
-                  .font(.system(size: 9, weight: .semibold))
+                  .font(.system(size: compact ? 8.5 : 9, weight: .semibold))
                   .foregroundStyle(statusColor)
                   .widgetAccentable()
               }
               Text("\(pct)%")
-                .font(.system(size: 12.5, weight: .bold).monospacedDigit())
+                .font(.system(size: compact ? 11.5 : 12.5, weight: .bold).monospacedDigit())
                 .foregroundStyle(statusColor)
                 .widgetAccentable(isLow)
             }
             .fixedSize()
           } else {
             Text("暂无数据")
-              .font(.system(size: 10))
+              .font(.system(size: compact ? 9.5 : 10))
               .foregroundStyle(.secondary)
           }
         }
@@ -1133,27 +1139,27 @@ struct UsageWidgetView: View {
             remaining: primary.remaining,
             brand: brand,
             threshold: threshold,
-            height: 4.5,
+            height: compact ? 3.5 : 4.5,
             palette: palette
           )
 
           HStack(spacing: 6) {
             if let secondary = picked.secondary {
               let sPct = WidgetFormat.clampedPercent(secondary.remaining)
-              let sLabel = WidgetFormat.bucketLabel(secondary.name, compact: false)
+              let sLabel = WidgetFormat.bucketLabel(secondary.name, compact: compact)
               Text("\(sLabel) \(sPct)%")
-                .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                .font(.system(size: metaSize, weight: .medium).monospacedDigit())
                 .foregroundStyle(palette.mutedText)
                 .lineLimit(1)
             }
             if let reset = WidgetFormat.resetLabel(primary.reset, relativeTo: referenceDate) {
               if picked.secondary != nil {
                 Text("·")
-                  .font(.system(size: 9.5))
+                  .font(.system(size: metaSize))
                   .foregroundStyle(palette.mutedText)
               }
               Text(reset)
-                .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                .font(.system(size: metaSize, weight: .medium).monospacedDigit())
                 .foregroundStyle(palette.mutedText)
                 .lineLimit(1)
             }
@@ -1161,10 +1167,10 @@ struct UsageWidgetView: View {
             HStack(spacing: 2.5) {
               if quota.isStale {
                 Image(systemName: "clock.badge.exclamationmark")
-                  .font(.system(size: 8.5, weight: .medium))
+                  .font(.system(size: compact ? 8 : 8.5, weight: .medium))
               }
               Text(WidgetFormat.clock(quota.time))
-                .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                .font(.system(size: metaSize, weight: .medium).monospacedDigit())
             }
             .foregroundStyle(quota.isStale ? palette.warningColor : palette.mutedText)
             .fixedSize()
@@ -1172,62 +1178,62 @@ struct UsageWidgetView: View {
         } else {
           HStack {
             Text("等待主应用刷新")
-              .font(.system(size: 9.5))
+              .font(.system(size: metaSize))
               .foregroundStyle(palette.mutedText)
             Spacer()
             Text(WidgetFormat.clock(quota.time))
-              .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+              .font(.system(size: metaSize, weight: .medium).monospacedDigit())
               .foregroundStyle(palette.mutedText)
           }
         }
       }
     }
-    .padding(.horizontal, 10)
-    .padding(.vertical, 5.5)
+    .padding(.horizontal, compact ? 9 : 10)
+    .padding(.vertical, compact ? 3.5 : 5.5)
     .frame(maxWidth: .infinity, maxHeight: fillHeight ? .infinity : 56, alignment: .leading)
     .background(
-      RoundedRectangle(cornerRadius: 9, style: .continuous)
+      RoundedRectangle(cornerRadius: compact ? 8 : 9, style: .continuous)
         .fill(palette.cardFill)
     )
     .overlay(
-      RoundedRectangle(cornerRadius: 9, style: .continuous)
+      RoundedRectangle(cornerRadius: compact ? 8 : 9, style: .continuous)
         .strokeBorder(palette.cardBorder, lineWidth: 0.5)
     )
   }
 
-  private func largeFooter(snapshot: Payload) -> some View {
+  private func largeFooter(snapshot: Payload, compact: Bool = false) -> some View {
     let scopeLabel = Calendar.current.isDateInToday(snapshot.date) ? "今日统计" : "上次统计"
-    return VStack(spacing: 6) {
+    return VStack(spacing: compact ? 4 : 6) {
       Rectangle()
         .fill(palette.divider)
         .frame(height: 0.5)
 
       HStack(spacing: 6) {
         Text(scopeLabel)
-          .font(.system(size: 10, weight: .semibold))
+          .font(.system(size: compact ? 9.5 : 10, weight: .semibold))
           .foregroundStyle(.secondary)
 
         Spacer(minLength: 4)
 
         HStack(spacing: 3) {
           Text(snapshot.count.formatted(.number))
-            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+            .font(.system(size: compact ? 10 : 10.5, weight: .semibold).monospacedDigit())
             .foregroundStyle(.primary)
           Text("条")
-            .font(.system(size: 9.5))
+            .font(.system(size: compact ? 9 : 9.5))
             .foregroundStyle(palette.mutedText)
         }
 
         Text("·")
-          .font(.system(size: 10))
+          .font(.system(size: compact ? 9.5 : 10))
           .foregroundStyle(palette.mutedText)
 
         HStack(spacing: 3) {
           Text(WidgetFormat.compactTokens(snapshot.input))
-            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+            .font(.system(size: compact ? 10 : 10.5, weight: .semibold).monospacedDigit())
             .foregroundStyle(.primary)
           Text("输入")
-            .font(.system(size: 9.5))
+            .font(.system(size: compact ? 9 : 9.5))
             .foregroundStyle(palette.mutedText)
         }
       }

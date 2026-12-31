@@ -173,8 +173,19 @@ function providerBadge(provider) {
 
 function accountBadge(accountId, label) {
   if (!accountId) return '';
-  const tone = accountId === 'alt' ? ' alt' : accountId === 'main' ? '' : ' unknown';
-  return '<span class="account-badge' + tone + '">' + esc(label || accountId) + '</span>';
+  let tone = accountId === 'alt' ? ' alt' : accountId === 'main' ? '' : ' unknown';
+  let style = '';
+  if (tone === ' unknown' && accountId !== 'unknown') {
+    const index = state.accounts.filter(function (account) {
+      return !['main', 'alt', 'unknown'].includes(account.id);
+    }).findIndex(function (account) { return account.id === accountId; });
+    if (index >= 0) {
+      const hue = [174, 339, 207, 99, 13, 306][index] ?? (index * 137.508) % 360;
+      tone = ' extra';
+      style = ' style="--account-hue:' + hue + '"';
+    }
+  }
+  return '<span class="account-badge' + tone + '"' + style + '>' + esc(label || accountId) + '</span>';
 }
 
 function statusBadge(code) {

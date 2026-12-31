@@ -153,6 +153,20 @@ enum Audit {
         time: now.addingTimeInterval(-1680), sourceTag: "AM 快照", accountId: "alt",
         accountLabel: "小号"),
       Quota(
+        "agy-a3", "Antigravity", "三号 · T3 实时",
+        [
+          Bucket("Gemini · 每周", 76, now.addingTimeInterval(468000)),
+          Bucket(
+            "Gemini · 5 小时", 64, now.addingTimeInterval(13800),
+            burnRatePerHour: 7.5, estimatedDepletion: now.addingTimeInterval(30600)),
+          Bucket("Claude / GPT · 每周", 81, now.addingTimeInterval(492000)),
+          Bucket(
+            "Claude / GPT · 5 小时", 58, now.addingTimeInterval(10200),
+            burnRatePerHour: 9.8, estimatedDepletion: now.addingTimeInterval(21300)),
+        ],
+        time: now.addingTimeInterval(-360), sourceTag: "T3 实时", accountId: "a3",
+        accountLabel: "三号"),
+      Quota(
         "web-0", "Gemini Web", "主号 · Pro",
         [
           Bucket(
@@ -180,6 +194,7 @@ enum Audit {
       ("Codex", "gpt-5.4", "主号", 26_500, 0.78, 1_280, 610, 3_420),
       ("Antigravity", "gemini-2.5-pro", "主号", 28_400, 0.75, 1_620, 710, 3_680),
       ("Antigravity", "claude-sonnet-4-6", "小号", 21_000, 0.72, 1_190, 890, 4_150),
+      ("Antigravity", "gemini-2.5-flash", "三号", 18_200, 0.79, 980, 440, 1_960),
       ("DeepSeek", "deepseek-reasoner", nil, 15_800, 0.68, 1_840, 1_140, 6_250),
       ("DeepSeek", "deepseek-chat", nil, 9_600, 0.62, 690, 480, 2_120),
     ]
@@ -361,7 +376,7 @@ enum Audit {
       section: nil, filename: "popover-usage", appearance: "dark", width: 404, height: 552,
       uiScale: .standard, popoverTab: .today)
     await capture(
-      section: nil, filename: "popover-all-agy", appearance: "dark", width: 404, height: 660,
+      section: nil, filename: "popover-all-agy", appearance: "dark", width: 404, height: 760,
       uiScale: .standard, popoverTab: .quota, popoverShowAllAgy: true)
     await capture(
       section: nil, filename: "popover-light", appearance: "light", width: 404, height: 572,

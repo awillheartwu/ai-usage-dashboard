@@ -440,6 +440,57 @@ enum SectionID: String, CaseIterable, Identifiable {
   var agyAccountQuotas: [Quota] {
     visible.filter { $0.id == "agy" || $0.id.hasPrefix("agy-") || $0.id.hasPrefix("manager-") }
   }
+  var agyAccountAliases: [String] {
+    _ = discoveredConfigPath
+    var result: [String] = []
+    var seen = Set<String>()
+    func appendAlias(_ raw: String?) {
+      guard let raw else { return }
+      var candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      if candidate.hasSuffix("（推断）") {
+        candidate = String(candidate.dropLast(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+      }
+      guard candidate != "未知", candidate != "未归属",
+        let safe = LocalConfig.sanitizeAlias(candidate),
+        seen.insert(safe).inserted
+      else { return }
+      result.append(safe)
+    }
+    if let accounts = config?.accounts {
+      for account in accounts {
+        appendAlias(account.label)
+      }
+    }
+    for quota in agyAccountQuotas {
+      appendAlias(quota.accountLabel)
+    }
+    for account in availableAccounts {
+      appendAlias(account)
+    }
+    return result.isEmpty ? ["主号", "小号"] : result
+  }
+  private func orderedAccounts<S: Sequence>(_ raw: S) -> [String] where S.Element == String {
+    var order: [String] = []
+    var seen = Set<String>()
+    func addOrder(_ label: String?) {
+      guard let label else { return }
+      let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty, seen.insert(trimmed).inserted { order.append(trimmed) }
+    }
+    for account in config?.accounts ?? [] { addOrder(account.label) }
+    for quota in agyAccountQuotas { addOrder(quota.accountLabel) }
+    let rank = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($0.element, $0.offset) })
+    let unique = Array(Set(raw))
+    return unique.sorted { a, b in
+      let aUnknown = a == "未知" || a == "未归属"
+      let bUnknown = b == "未知" || b == "未归属"
+      if aUnknown != bUnknown { return !aUnknown }
+      let ra = rank[a] ?? Int.max
+      let rb = rank[b] ?? Int.max
+      if ra != rb { return ra < rb }
+      return a < b
+    }
+  }
   var geminiWebQuotas: [Quota] {
     visible.filter { $0.id.hasPrefix("web-") || $0.id.hasPrefix("cache-") }
   }
@@ -1192,7 +1243,7 @@ enum SectionID: String, CaseIterable, Identifiable {
         bindings: bindings, hints: currentHints)
       guard revision == stamp, isMainWindowOpen else { return }
 
-      availableAccounts = opts.accounts
+      availableAccounts = orderedAccounts(opts.accounts)
       availableModels = opts.models
       availableHosts = hostList
       usedModelNames.formUnion(opts.models)
@@ -1647,7 +1698,7 @@ enum SectionID: String, CaseIterable, Identifiable {
       events.filter { $0.provider == "Antigravity" }.map { $0.account ?? "未知" })
     let allModels = Set(events.map(\.model))
     let allHosts = Set(events.compactMap { ($0.host?.isEmpty == false) ? $0.host : nil })
-    availableAccounts = allAccounts.sorted()
+    availableAccounts = orderedAccounts(allAccounts)
     availableModels = allModels.sorted()
     availableHosts = allHosts.sorted()
     recomputeRangeFromMemory()

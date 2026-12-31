@@ -14,7 +14,7 @@ test("T3 is opt-in, matches by verified login, cleans up and never borrows anoth
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "test-agy-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const agyBin = path.join(home, "agy");
-  const accounts = ["one", "two"].map((id) => ({ id, label: id, emailHash: hash(id + "@example.org") }));
+  const accounts = ["one", "two", "three"].map((id) => ({ id, label: id, emailHash: hash(id + "@example.org") }));
   fs.writeFileSync(path.join(home, "monitor.config.json"), JSON.stringify({ agyBin, antigravityAccounts: accounts }));
   fs.writeFileSync(agyBin, `#!/usr/bin/env node
     const fs = require('fs');
@@ -25,8 +25,8 @@ test("T3 is opt-in, matches by verified login, cleans up and never borrows anoth
       fs.appendFileSync(__filename + '.runs', process.env.HOME + '\\n');
       if ((fs.statSync(token).mode & 0o777) !== 0o600) process.exit(2);
       const email = JSON.parse(fs.readFileSync(token)).id_token_email;
-      pct = email.startsWith('one') ? 0.75 : 0.25;
-      const login = fs.existsSync(__filename + '.switch') ? 'one@example.org' : email;
+      pct = email.startsWith('one') ? 0.75 : email.startsWith('two') ? 0.25 : 0.4;
+      const login = email.startsWith('two') && fs.existsSync(__filename + '.switch') ? 'one@example.org' : email;
       fs.writeFileSync(args[1], 'applyAuthResult: email=' + login + ', authMethod=test');
       fs.writeFileSync(token, 'refreshed');
     }
@@ -34,7 +34,7 @@ test("T3 is opt-in, matches by verified login, cleans up and never borrows anoth
   `, { mode: 0o700 });
   const config = resolveConfig({ baseDir: home, home, env: {} });
   assert.equal(config.t3AgyLive, false);
-  assert.equal(config.antigravityAccounts.length, 2);
+  assert.equal(config.antigravityAccounts.length, 3);
   const originals = accounts.map(({ id }) => {
     const dir = path.join(config.t3UserdataDir, "providers", "antigravity", hash(id), "antigravity-acp");
     fs.mkdirSync(dir, { recursive: true });
@@ -51,15 +51,16 @@ test("T3 is opt-in, matches by verified login, cleans up and never borrows anoth
   config.t3AgyLive = true;
   await Promise.all([source.refresh(), source.refresh()]);
   const view = () => accountSource.buildQuotaView(source.getSnapshot());
-  assert.deepEqual(view().accounts.map((a) => a.source), ["t3", "t3"]);
-  assert.deepEqual(view().accounts.map((a) => a.groups[0].buckets[0].remainingPercent), [75, 25]);
+  assert.deepEqual(view().accounts.map((a) => a.source), ["t3", "t3", "t3"]);
+  assert.deepEqual(view().accounts.map((a) => a.groups[0].buckets[0].remainingPercent), [75, 25, 40]);
   fs.writeFileSync(agyBin + ".switch", "");
   await source.refresh();
-  assert.deepEqual(view().accounts.map((a) => a.source), ["t3", "unavailable"]);
+  assert.deepEqual(view().accounts.map((a) => a.source), ["t3", "unavailable", "t3"]);
   assert.equal(view().accounts[1].groups.length, 0);
+  assert.equal(view().accounts[2].groups[0].buckets[0].remainingPercent, 40);
   assert.ok(!JSON.stringify(view()).includes("@example.org"));
   const runs = fs.readFileSync(agyBin + ".runs", "utf8").trim().split("\n");
-  assert.equal(new Set(runs).size, 4);
+  assert.equal(new Set(runs).size, 6);
   for (const dir of runs) assert.ok(!fs.existsSync(dir));
   for (const file of originals) assert.ok(JSON.parse(fs.readFileSync(file)).id_token_email);
 });

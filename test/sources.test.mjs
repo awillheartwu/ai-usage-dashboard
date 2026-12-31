@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DashboardService } from "../src/dashboard.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { IncrementalJsonlStore } from "../src/sources/incremental-jsonl.mjs";
 import { normalizeOpenCodexEntry } from "../src/normalize.mjs";
@@ -89,6 +90,52 @@ function makeAntigravityDb(dbPath) {
   insert.run("r4", "agy", "_agy_session", 1600000000, "old-model", "old-model", 10, 1, 0, 0, "0.1", 100, 10, 200, "sess-4");
   db.close();
 }
+
+test("three-account dashboard keeps T3 ownership and conflicts across native copies", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-usage-three-"));
+  const config = {
+    ccSwitchDb: path.join(dir, "cc-switch.db"),
+    t3UserdataDir: path.join(dir, "t3"),
+    nativeAntigravityConversations: path.join(dir, "native"),
+    antigravityTimelineFile: path.join(dir, "timeline.json"),
+    antigravityAccounts: ["main", "alt", "a3"].map((id) => ({ id, label: id, t3ProviderId: id })),
+  };
+  const accounts = new AntigravityAccounts(config);
+  const usage = new AntigravityUsageSource(config, { accounts });
+  t.after(() => {
+    usage.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  makeAntigravityDb(config.ccSwitchDb);
+  const db = new DatabaseSync(config.ccSwitchDb);
+  db.exec("UPDATE proxy_request_logs SET created_at = 1700000300 WHERE request_id = 'r4'");
+  db.close();
+  const dirs = config.antigravityAccounts.map((account) => accounts.getT3ConversationsDir(account));
+  for (const folder of [...dirs, config.nativeAntigravityConversations]) {
+    fs.mkdirSync(folder, { recursive: true });
+  }
+  for (const [i, session] of [1, 2, 4].entries()) {
+    fs.writeFileSync(path.join(dirs[i], 'sess-' + session + '.db'), "");
+  }
+  fs.writeFileSync(path.join(config.nativeAntigravityConversations, "sess-4.db"), "");
+  const service = new DashboardService({
+    config, antigravityAccounts: accounts, antigravityUsage: usage,
+    antigravityQuota: { getSnapshot: () => ({ groups: [] }) },
+    opencodex: { getQuotaPoolView: () => ({}) },
+  });
+  const filter = { provider: "antigravity", now: 1700000400000 };
+  for (const [account, output] of [["main", 40], ["alt", 10], ["a3", 1]]) {
+    const dashboard = await service.getDashboard({ ...filter, account });
+    assert.equal(dashboard.account, account);
+    assert.equal(dashboard.summary.requests, 1);
+    assert.equal(dashboard.summary.outputTokens, output);
+    assert.deepEqual(service.getRequests({ ...filter, account }).entries.map((e) => e.accountId), [account]);
+  }
+  fs.writeFileSync(path.join(dirs[1], "sess-4.db"), "");
+  const all = service.getRequests(filter);
+  assert.equal(all.entries[0].accountId, "unknown");
+  assert.equal(service.getRequests({ ...filter, account: "a3" }).total, 0);
+});
 
 test("AntigravityUsageSource reads summary, models and paged requests read-only", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-usage-sqlite-"));

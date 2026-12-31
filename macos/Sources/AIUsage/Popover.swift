@@ -322,7 +322,10 @@ struct Popover: View {
     let chromeHeight: CGFloat = isLarge ? 142 : 128
     let preferredTotalCap: CGFloat = {
       if tab == .quota && d.prefs.popoverShowAllAgyAccounts && d.agyAccountQuotas.count > 1 {
-        return isLarge ? 860 : 780
+        let extraAccounts = max(0, d.agyAccountQuotas.count - 2)
+        let base: CGFloat = isLarge ? 860 : 780
+        let perExtra: CGFloat = isLarge ? 112 : 98
+        return min(screenCap, base + CGFloat(extraAccounts) * perExtra)
       }
       switch tab {
       case .quota: return isLarge ? 780 : 680
@@ -635,81 +638,56 @@ struct Popover: View {
     let selectedBurnBucket = selectedBuckets.first { burnRateText($0, now: d.now) != nil }
 
     return VStack(alignment: .leading, spacing: 5.5) {
-      HStack(spacing: 6) {
-        ProviderLogo(brand: .agy, size: scaled(15, factor: uiScale))
-        Text("Antigravity")
-          .font(.system(size: scaled(13, factor: uiScale), weight: .semibold))
-          .foregroundStyle(AppTheme.textPrimary)
-          .lineLimit(1)
-          .fixedSize(horizontal: true, vertical: false)
-        if !showAll, let acc = selectedAcc, let tag = acc.sourceTag, !tag.isEmpty {
-          Text(tag)
-            .font(.system(size: scaled(10.5, factor: uiScale), weight: .medium))
-            .foregroundStyle(tag.contains("CLI") || tag.contains("实时") ? AppTheme.greenText : AppTheme.indigoText)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 5.5)
-            .padding(.vertical, 1.5)
-            .background(
-              tag.contains("CLI") || tag.contains("实时") ? AppTheme.greenSoft : AppTheme.indigoSoft,
-              in: Capsule())
-        } else if showAll {
-          Text("\(accounts.count) 个账号")
-            .font(.system(size: scaled(10.5, factor: uiScale), weight: .medium))
-            .foregroundStyle(AppTheme.indigoText)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 5.5)
-            .padding(.vertical, 1.5)
-            .background(AppTheme.indigoSoft, in: Capsule())
-        }
-        Spacer(minLength: 4)
+      if !showAll && accounts.count > 1 {
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 6) {
+            agyHeaderIdentity(showAll: false, accountsCount: accounts.count, selectedAcc: selectedAcc)
+            Spacer(minLength: 6)
+            if let selectedBurnBucket {
+              burnRateMicroBadge(for: selectedBurnBucket, brand: .agy)
+            }
+            agyAccountSwitcherTrack(accounts: accounts, selectedAcc: selectedAcc, fillWidth: false)
+              .fixedSize(horizontal: true, vertical: false)
+            agyHeaderTrailing(showAll: false, selectedAcc: selectedAcc, isLoading: isLoading)
+          }
 
-        if !showAll, let selectedBurnBucket {
-          burnRateMicroBadge(for: selectedBurnBucket, brand: .agy)
-        }
-
-        if !showAll && accounts.count > 1 {
-          HStack(spacing: 2) {
-            ForEach(Array(accounts.enumerated()), id: \.element.id) { idx, acc in
-              let active = acc.id == selectedAcc?.id
-              Button {
-                d.prefs.activeAgyAccount = acc.id
-              } label: {
-                Text(popoverAgyName(acc, index: idx))
-                  .font(.system(size: scaled(10.5, factor: uiScale), weight: active ? .semibold : .medium))
-                  .foregroundStyle(active ? AppTheme.textPrimary : AppTheme.textSecondary)
-                  .lineLimit(1)
-                  .padding(.horizontal, 7)
-                  .padding(.vertical, 2.5)
-                  .background(
-                    active ? AppTheme.segmentActive : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-                  .plainHitTarget(cornerRadius: 4.5, showHoverEffect: !active)
+          VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+              agyHeaderIdentity(showAll: false, accountsCount: accounts.count, selectedAcc: selectedAcc)
+              Spacer(minLength: 4)
+              if let selectedBurnBucket {
+                burnRateMicroBadge(for: selectedBurnBucket, brand: .agy)
               }
-              .buttonStyle(.plain)
+              agyHeaderTrailing(showAll: false, selectedAcc: selectedAcc, isLoading: isLoading)
+            }
+
+            ViewThatFits(in: .horizontal) {
+              agyAccountSwitcherTrack(accounts: accounts, selectedAcc: selectedAcc, fillWidth: true)
+              ScrollView(.horizontal, showsIndicators: false) {
+                agyAccountSwitcherTrack(accounts: accounts, selectedAcc: selectedAcc, fillWidth: false)
+              }
             }
           }
-          .padding(2)
-          .background(AppTheme.segmentTrack, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
-
-        if isLoading {
-          ProgressView().controlSize(.mini)
-        } else if !showAll, let acc = selectedAcc {
-          Text(acc.time, style: .time)
-            .font(.system(size: scaled(10.5, factor: uiScale), design: .monospaced))
-            .foregroundStyle(AppTheme.textTertiary)
+      } else {
+        HStack(spacing: 6) {
+          agyHeaderIdentity(showAll: showAll, accountsCount: accounts.count, selectedAcc: selectedAcc)
+          Spacer(minLength: 4)
+          if !showAll, let selectedBurnBucket {
+            burnRateMicroBadge(for: selectedBurnBucket, brand: .agy)
+          }
+          agyHeaderTrailing(showAll: showAll, selectedAcc: selectedAcc, isLoading: isLoading)
         }
       }
 
       if showAll {
-        VStack(alignment: .leading, spacing: 7) {
+        let dense = accounts.count >= 3
+        VStack(alignment: .leading, spacing: dense ? 5 : 7) {
           ForEach(Array(accounts.enumerated()), id: \.element.id) { idx, acc in
             let isActive = acc.id == selectedAcc?.id
             let accBuckets = orderedAgyBuckets(acc.buckets)
             let accBurn = accBuckets.first { burnRateText($0, now: d.now) != nil }
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: dense ? 3 : 4) {
               HStack(spacing: 5) {
                 Text(popoverAgyName(acc, index: idx))
                   .font(.system(size: scaled(11, factor: uiScale), weight: .semibold))
@@ -730,11 +708,11 @@ struct Popover: View {
               ForEach(Array(accBuckets.enumerated()), id: \.offset) { _, b in
                 flatSingleLineBucketRow(
                   label: agyBucketDisplayLabel(b.name), labelWidth: scaled(68, factor: uiScale),
-                  bucket: b, brand: .agy)
+                  bucket: b, brand: .agy, dense: dense)
               }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, dense ? 7.5 : 8)
+            .padding(.vertical, dense ? 4.5 : 6)
             .background(
               isActive ? AppTheme.indigoSoft.opacity(0.45) : AppTheme.surfaceSecondary.opacity(0.45),
               in: RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -806,31 +784,50 @@ struct Popover: View {
       }
 
       if !list.isEmpty {
-        HStack(alignment: .top, spacing: 10) {
-          ForEach(Array(list.prefix(2).enumerated()), id: \.element.id) { idx, acc in
-            if idx > 0 {
+        let rows = stride(from: 0, to: list.count, by: 2).map { start in
+          (start: start, items: Array(list[start..<min(start + 2, list.count)]))
+        }
+        VStack(alignment: .leading, spacing: 7) {
+          ForEach(rows, id: \.start) { row in
+            if row.start > 0 {
               Rectangle()
                 .fill(AppTheme.borderSoft)
-                .frame(width: 1)
-                .padding(.vertical, 2)
+                .frame(height: 1)
             }
-            VStack(alignment: .leading, spacing: 4) {
-              HStack(spacing: 4) {
-                Text(popoverGeminiName(acc, index: idx))
-                  .font(.system(size: scaled(11, factor: uiScale), weight: .semibold))
-                  .foregroundStyle(AppTheme.textSecondary)
-                if let tier = popoverPlanBadge(from: acc.detail) {
-                  Text(tier)
-                    .font(.system(size: scaled(10, factor: uiScale)))
-                    .foregroundStyle(AppTheme.textTertiary)
+            HStack(alignment: .top, spacing: 10) {
+              ForEach(Array(row.items.enumerated()), id: \.element.id) { offset, acc in
+                let idx = row.start + offset
+                if offset > 0 {
+                  Rectangle()
+                    .fill(AppTheme.borderSoft)
+                    .frame(width: 1)
+                    .padding(.vertical, 2)
                 }
-                Spacer(minLength: 2)
+                VStack(alignment: .leading, spacing: 4) {
+                  HStack(spacing: 4) {
+                    Text(popoverGeminiName(acc, index: idx))
+                      .font(.system(size: scaled(11, factor: uiScale), weight: .semibold))
+                      .foregroundStyle(AppTheme.textSecondary)
+                      .lineLimit(1)
+                    if let tier = popoverPlanBadge(from: acc.detail) {
+                      Text(tier)
+                        .font(.system(size: scaled(10, factor: uiScale)))
+                        .foregroundStyle(AppTheme.textTertiary)
+                        .lineLimit(1)
+                    }
+                    Spacer(minLength: 2)
+                  }
+                  ForEach(Array(orderedBuckets(acc.buckets).prefix(2).enumerated()), id: \.offset) { _, b in
+                    flatCompactHalfBucketRow(label: shortWindowLabel(b.name), bucket: b, brand: .gemini)
+                  }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
               }
-              ForEach(Array(orderedBuckets(acc.buckets).prefix(2).enumerated()), id: \.offset) { _, b in
-                flatCompactHalfBucketRow(label: shortWindowLabel(b.name), bucket: b, brand: .gemini)
+              if row.items.count == 1 && list.count > 2 {
+                Color.clear.frame(width: 1)
+                Color.clear.frame(maxWidth: .infinity)
               }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
           }
         }
       } else if let firstErr {
@@ -932,10 +929,81 @@ struct Popover: View {
     .padding(.vertical, 9)
   }
 
+  @ViewBuilder
+  private func agyHeaderIdentity(showAll: Bool, accountsCount: Int, selectedAcc: Quota?) -> some View {
+    ProviderLogo(brand: .agy, size: scaled(15, factor: uiScale))
+    Text("Antigravity")
+      .font(.system(size: scaled(13, factor: uiScale), weight: .semibold))
+      .foregroundStyle(AppTheme.textPrimary)
+      .lineLimit(1)
+      .fixedSize(horizontal: true, vertical: false)
+    if !showAll, let acc = selectedAcc, let tag = acc.sourceTag, !tag.isEmpty {
+      Text(tag)
+        .font(.system(size: scaled(10.5, factor: uiScale), weight: .medium))
+        .foregroundStyle(tag.contains("CLI") || tag.contains("实时") ? AppTheme.greenText : AppTheme.indigoText)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 5.5)
+        .padding(.vertical, 1.5)
+        .background(
+          tag.contains("CLI") || tag.contains("实时") ? AppTheme.greenSoft : AppTheme.indigoSoft,
+          in: Capsule())
+    } else if showAll {
+      Text("\(accountsCount) 个账号")
+        .font(.system(size: scaled(10.5, factor: uiScale), weight: .medium))
+        .foregroundStyle(AppTheme.indigoText)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 5.5)
+        .padding(.vertical, 1.5)
+        .background(AppTheme.indigoSoft, in: Capsule())
+    }
+  }
+
+  @ViewBuilder
+  private func agyHeaderTrailing(showAll: Bool, selectedAcc: Quota?, isLoading: Bool) -> some View {
+    if isLoading {
+      ProgressView().controlSize(.mini)
+    } else if !showAll, let acc = selectedAcc {
+      Text(acc.time, style: .time)
+        .font(.system(size: scaled(10.5, factor: uiScale), design: .monospaced))
+        .foregroundStyle(AppTheme.textTertiary)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+  }
+
+  private func agyAccountSwitcherTrack(accounts: [Quota], selectedAcc: Quota?, fillWidth: Bool) -> some View {
+    HStack(spacing: 2) {
+      ForEach(Array(accounts.enumerated()), id: \.element.id) { idx, acc in
+        let active = acc.id == selectedAcc?.id
+        Button {
+          d.prefs.activeAgyAccount = acc.id
+        } label: {
+          Text(popoverAgyName(acc, index: idx))
+            .font(.system(size: scaled(10.5, factor: uiScale), weight: active ? .semibold : .medium))
+            .foregroundStyle(active ? AppTheme.textPrimary : AppTheme.textSecondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .frame(maxWidth: fillWidth ? .infinity : nil)
+            .background(
+              active ? AppTheme.segmentActive : Color.clear,
+              in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+            .plainHitTarget(cornerRadius: 4.5, showHoverEffect: !active)
+        }
+        .buttonStyle(.plain)
+      }
+    }
+    .padding(2)
+    .background(AppTheme.segmentTrack, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+  }
+
   /// Ultra-compact 1-line CC Switch style quota row:
   /// `[Label]  [████|░░░░]  66%   ↻2h34m`
   private func flatSingleLineBucketRow(
-    label: String, labelWidth: CGFloat, bucket b: Bucket, brand: ProviderBrand
+    label: String, labelWidth: CGFloat, bucket b: Bucket, brand: ProviderBrand, dense: Bool = false
   ) -> some View {
     let displayPct = Int((d.prefs.used ? 100 - b.remaining : b.remaining).rounded())
     let isLow = b.remaining <= d.prefs.threshold
@@ -975,7 +1043,7 @@ struct Popover: View {
         .fixedSize(horizontal: true, vertical: false)
         .frame(width: scaled(50, factor: uiScale), alignment: .trailing)
     }
-    .frame(height: scaled(17.5, factor: uiScale))
+    .frame(height: scaled(dense ? 16 : 17.5, factor: uiScale))
     .help(helpText)
   }
 

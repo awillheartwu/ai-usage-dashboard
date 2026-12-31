@@ -197,6 +197,7 @@ struct AntigravityQuotaCard: View {
   @Environment(Dashboard.self) var d
   @Environment(\.uiScaleFactor) private var uiScale
   var fixedQuota: Quota? = nil
+  var fixedIndex: Int = 0
   var compactMode: Bool = false
 
   private var accounts: [Quota] {
@@ -223,61 +224,38 @@ struct AntigravityQuotaCard: View {
 
     SurfaceCard(padding: compactMode ? 12 : 14, cornerRadius: 11) {
       VStack(alignment: .leading, spacing: scaled(compactMode ? 9 : 11, factor: uiScale)) {
-        HStack(spacing: 7) {
-          ProviderLogo(brand: .agy, size: scaled(compactMode ? 18 : 19, factor: uiScale), boxed: true)
-          Text("Antigravity")
-            .font(.system(size: scaled(compactMode ? 14.5 : 15, factor: uiScale), weight: .semibold))
-            .foregroundStyle(AppTheme.textPrimary)
-            .lineLimit(1)
-          if let q {
-            let tag = agySourceTag(q)
-            BadgePill(text: tag.text, tone: tag.tone, compact: compactMode)
-          }
-          Spacer(minLength: 4)
-
-          if fixedQuota == nil && accounts.count > 1 {
-            HStack(spacing: 2) {
-              ForEach(Array(accounts.enumerated()), id: \.element.id) { idx, acc in
-                let active = acc.id == q?.id
-                Button {
-                  d.prefs.activeAgyAccount = acc.id
-                } label: {
-                  Text(agyAccountDisplayName(acc, index: idx))
-                    .font(.system(size: scaled(11.5, factor: uiScale), weight: active ? .semibold : .medium))
-                    .foregroundStyle(active ? AppTheme.textPrimary : AppTheme.textSecondary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(
-                      active ? AppTheme.segmentActive : Color.clear,
-                      in: RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                    )
-                    .plainHitTarget(cornerRadius: 5.5, showHoverEffect: !active)
+        if fixedQuota == nil && accounts.count > 1 {
+          ViewThatFits(in: .horizontal) {
+            HStack(spacing: 7) {
+              agyCardHeaderLeading(quota: q)
+              Spacer(minLength: 4)
+              agyCardSwitcherTrack(selected: q)
+                .fixedSize(horizontal: true, vertical: false)
+              agyCardHeaderTrailing(quota: q, isLoading: isLoading)
+            }
+            VStack(alignment: .leading, spacing: 7) {
+              HStack(spacing: 7) {
+                agyCardHeaderLeading(quota: q)
+                Spacer(minLength: 4)
+                agyCardHeaderTrailing(quota: q, isLoading: isLoading)
+              }
+              ViewThatFits(in: .horizontal) {
+                agyCardSwitcherTrack(selected: q)
+                ScrollView(.horizontal, showsIndicators: false) {
+                  agyCardSwitcherTrack(selected: q)
                 }
-                .buttonStyle(.plain)
               }
             }
-            .padding(2.5)
-            .background(AppTheme.segmentTrack, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
-            .overlay(
-              RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                .strokeBorder(AppTheme.borderSoft, lineWidth: 0.75)
-            )
-          } else if let fixedQuota {
-            BadgePill(text: agyAccountDisplayName(fixedQuota, index: 0), tone: .neutral)
           }
-
-          if isLoading {
-            ProgressView().controlSize(.mini)
-          } else if let q {
-            if isQuotaStale(q, d: d) {
-              Image(systemName: "clock.badge.exclamationmark")
-                .font(.system(size: scaled(12.5, factor: uiScale)))
-                .foregroundStyle(AppTheme.amberText)
-                .help("快照已过期")
+        } else {
+          HStack(spacing: 7) {
+            agyCardHeaderLeading(quota: q)
+            Spacer(minLength: 4)
+            if let fixedQuota {
+              BadgePill(text: agyAccountDisplayName(fixedQuota, index: fixedIndex), tone: .neutral, compact: compactMode)
+                .fixedSize(horizontal: true, vertical: false)
             }
-            Text(q.time, style: .time)
-              .font(.system(size: scaled(11.5, factor: uiScale), design: .monospaced))
-              .foregroundStyle(AppTheme.textTertiary)
+            agyCardHeaderTrailing(quota: q, isLoading: isLoading)
           }
         }
 
@@ -307,6 +285,71 @@ struct AntigravityQuotaCard: View {
         }
       }
     }
+  }
+
+  @ViewBuilder
+  private func agyCardHeaderLeading(quota q: Quota?) -> some View {
+    ProviderLogo(brand: .agy, size: scaled(compactMode ? 18 : 19, factor: uiScale), boxed: true)
+    Text("Antigravity")
+      .font(.system(size: scaled(compactMode ? 14.5 : 15, factor: uiScale), weight: .semibold))
+      .foregroundStyle(AppTheme.textPrimary)
+      .lineLimit(1)
+      .fixedSize(horizontal: true, vertical: false)
+    if let q {
+      let tag = agySourceTag(q)
+      BadgePill(text: tag.text, tone: tag.tone, compact: compactMode)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+  }
+
+  @ViewBuilder
+  private func agyCardHeaderTrailing(quota q: Quota?, isLoading: Bool) -> some View {
+    if isLoading {
+      ProgressView().controlSize(.mini)
+    } else if let q {
+      if isQuotaStale(q, d: d) {
+        Image(systemName: "clock.badge.exclamationmark")
+          .font(.system(size: scaled(12.5, factor: uiScale)))
+          .foregroundStyle(AppTheme.amberText)
+          .help("快照已过期")
+      }
+      Text(q.time, style: .time)
+        .font(.system(size: scaled(11.5, factor: uiScale), design: .monospaced))
+        .foregroundStyle(AppTheme.textTertiary)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+  }
+
+  private func agyCardSwitcherTrack(selected q: Quota?) -> some View {
+    HStack(spacing: 2) {
+      ForEach(Array(accounts.enumerated()), id: \.element.id) { idx, acc in
+        let active = acc.id == q?.id
+        Button {
+          d.prefs.activeAgyAccount = acc.id
+        } label: {
+          Text(agyAccountDisplayName(acc, index: idx))
+            .font(.system(size: scaled(11.5, factor: uiScale), weight: active ? .semibold : .medium))
+            .foregroundStyle(active ? AppTheme.textPrimary : AppTheme.textSecondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(
+              active ? AppTheme.segmentActive : Color.clear,
+              in: RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+            )
+            .plainHitTarget(cornerRadius: 5.5, showHoverEffect: !active)
+        }
+        .buttonStyle(.plain)
+      }
+    }
+    .padding(2.5)
+    .background(AppTheme.segmentTrack, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+        .strokeBorder(AppTheme.borderSoft, lineWidth: 0.75)
+    )
   }
 
   private func agyColumn(title: String, buckets: [Bucket]) -> some View {
@@ -746,40 +789,55 @@ struct CompactQuotaRail: View {
                   .foregroundStyle(AppTheme.textTertiary)
               }
               if !list.isEmpty {
-                HStack(alignment: .top, spacing: 8) {
-                  ForEach(Array(list.prefix(2).enumerated()), id: \.element.id) { idx, acc in
-                    if idx > 0 {
-                      Rectangle().fill(AppTheme.borderSoft).frame(width: 1)
+                let rows = stride(from: 0, to: list.count, by: 2).map { start in
+                  (start: start, items: Array(list[start..<min(start + 2, list.count)]))
+                }
+                VStack(alignment: .leading, spacing: 7) {
+                  ForEach(rows, id: \.start) { row in
+                    if row.start > 0 {
+                      Rectangle().fill(AppTheme.borderSoft).frame(height: 1)
                     }
-                    let sorted = orderedBuckets(acc.buckets)
-                    let b5 = sorted.first
-                    let b7 = sorted.dropFirst().first
-                    VStack(alignment: .leading, spacing: 3) {
-                      HStack {
-                        Text("\(geminiAccountName(acc, index: idx))·5h")
-                          .font(.system(size: scaled(11, factor: uiScale)))
-                          .foregroundStyle(AppTheme.textSecondary)
-                          .lineLimit(1)
-                        Spacer(minLength: 2)
-                        if let b5 {
-                          let val5 = Int((d.prefs.used ? 100 - b5.remaining : b5.remaining).rounded())
-                          Text("\(val5)%")
-                            .font(.system(size: scaled(11.5, factor: uiScale), weight: .semibold).monospacedDigit())
+                    HStack(alignment: .top, spacing: 8) {
+                      ForEach(Array(row.items.enumerated()), id: \.element.id) { offset, acc in
+                        let idx = row.start + offset
+                        if offset > 0 {
+                          Rectangle().fill(AppTheme.borderSoft).frame(width: 1)
                         }
+                        let sorted = orderedBuckets(acc.buckets)
+                        let b5 = sorted.first
+                        let b7 = sorted.dropFirst().first
+                        VStack(alignment: .leading, spacing: 3) {
+                          HStack {
+                            Text("\(geminiAccountName(acc, index: idx))·5h")
+                              .font(.system(size: scaled(11, factor: uiScale)))
+                              .foregroundStyle(AppTheme.textSecondary)
+                              .lineLimit(1)
+                            Spacer(minLength: 2)
+                            if let b5 {
+                              let val5 = Int((d.prefs.used ? 100 - b5.remaining : b5.remaining).rounded())
+                              Text("\(val5)%")
+                                .font(.system(size: scaled(11.5, factor: uiScale), weight: .semibold).monospacedDigit())
+                            }
+                          }
+                          if let b5 {
+                            QuotaProgressBar(
+                              remaining: b5.remaining, brand: .gemini, threshold: d.prefs.threshold, height: 5,
+                              timeMarkerFraction: elapsedTimeRatio(for: b5, now: d.now))
+                          }
+                          if let b7 {
+                            let val7 = Int((d.prefs.used ? 100 - b7.remaining : b7.remaining).rounded())
+                            Text("7d \(val7)%")
+                              .font(.system(size: scaled(11, factor: uiScale)).monospacedDigit())
+                              .foregroundStyle(AppTheme.textTertiary)
+                          }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                       }
-                      if let b5 {
-                        QuotaProgressBar(
-                          remaining: b5.remaining, brand: .gemini, threshold: d.prefs.threshold, height: 5,
-                          timeMarkerFraction: elapsedTimeRatio(for: b5, now: d.now))
-                      }
-                      if let b7 {
-                        let val7 = Int((d.prefs.used ? 100 - b7.remaining : b7.remaining).rounded())
-                        Text("7d \(val7)%")
-                          .font(.system(size: scaled(11, factor: uiScale)).monospacedDigit())
-                          .foregroundStyle(AppTheme.textTertiary)
+                      if row.items.count == 1 && list.count > 2 {
+                        Color.clear.frame(width: 1)
+                        Color.clear.frame(maxWidth: .infinity)
                       }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                   }
                 }
               } else {
@@ -970,8 +1028,8 @@ struct QuotaOverviewGrid: View {
           }
 
           if d.agyAccountQuotas.count > 1 {
-            ForEach(d.agyAccountQuotas) { acc in
-              AntigravityQuotaCard(fixedQuota: acc)
+            ForEach(Array(d.agyAccountQuotas.enumerated()), id: \.element.id) { idx, acc in
+              AntigravityQuotaCard(fixedQuota: acc, fixedIndex: idx)
             }
           } else if d.prefs.sources.contains("agy") || !d.agyAccountQuotas.isEmpty {
             AntigravityQuotaCard()
@@ -1059,7 +1117,48 @@ struct QuotaForecastWorkspace: View {
     return activeForecasts.first(where: { $0.windowKind == .weekly7d }) ?? activeForecasts.first
   }
 
+  private var forecastTabLabels: [String: String] {
+    var agyIdx = 0
+    var geminiIdx = 0
+    var rawLabels: [(id: String, base: String, tag: String?)] = []
+    var counts = [String: Int]()
+    for q in forecastQuotas {
+      let base: String
+      if q.id == "codex" {
+        base = "Codex"
+      } else if q.id == "agy" || q.id.hasPrefix("agy-") || q.id.hasPrefix("manager-") {
+        base = "反重力 · \(agyAccountDisplayName(q, index: agyIdx))"
+        agyIdx += 1
+      } else if q.id.hasPrefix("web-") || q.id.hasPrefix("cache-") {
+        base = "Gemini · \(geminiAccountName(q, index: geminiIdx))"
+        geminiIdx += 1
+      } else {
+        base = q.title
+      }
+      counts[base, default: 0] += 1
+      rawLabels.append((id: q.id, base: base, tag: q.sourceTag))
+    }
+    var result = [String: String]()
+    var seen = [String: Int]()
+    for item in rawLabels {
+      if (counts[item.base] ?? 0) > 1 {
+        let ordinal = seen[item.base, default: 0] + 1
+        seen[item.base] = ordinal
+        if let tag = item.tag, !tag.isEmpty {
+          let candidate = "\(item.base) (\(tag))"
+          result[item.id] = result.values.contains(candidate) ? "\(item.base) #\(ordinal)" : candidate
+        } else {
+          result[item.id] = "\(item.base) #\(ordinal)"
+        }
+      } else {
+        result[item.id] = item.base
+      }
+    }
+    return result
+  }
+
   private func quotaTabLabel(_ q: Quota, index: Int) -> String {
+    if let resolved = forecastTabLabels[q.id] { return resolved }
     if q.id == "codex" { return "Codex" }
     if q.id == "agy" || q.id.hasPrefix("agy-") || q.id.hasPrefix("manager-") {
       return "反重力 · \(agyAccountDisplayName(q, index: index))"
@@ -1197,6 +1296,8 @@ struct QuotaForecastWorkspace: View {
               Text("选择账号与额度源")
                 .font(.system(size: scaled(13, factor: uiScale), weight: .semibold))
                 .foregroundStyle(AppTheme.textSecondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
               Spacer(minLength: 8)
               providerSelectorPills
             }
@@ -1245,17 +1346,19 @@ struct QuotaForecastWorkspace: View {
   }
 
   private var providerSelectorTrack: some View {
-    HStack(spacing: 2.5) {
+    let labels = forecastTabLabels
+    return HStack(spacing: 2.5) {
       ForEach(Array(forecastQuotas.enumerated()), id: \.element.id) { idx, q in
         let isSelected = q.id == activeQuota?.id
         Button {
           selectedQuotaID = q.id
           selectedBucketName = ""
         } label: {
-          Text(quotaTabLabel(q, index: idx))
+          Text(labels[q.id] ?? quotaTabLabel(q, index: idx))
             .font(.system(size: scaled(11.5, factor: uiScale), weight: isSelected ? .semibold : .medium))
             .foregroundStyle(isSelected ? AppTheme.textPrimary : AppTheme.textSecondary)
             .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 9)
             .padding(.vertical, 4.5)
             .background(

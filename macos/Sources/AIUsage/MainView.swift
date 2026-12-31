@@ -1524,11 +1524,13 @@ struct SessionAttributionSheet: View {
         .foregroundStyle(AppTheme.textSecondary)
         .fixedSize(horizontal: false, vertical: true)
 
-      HStack(spacing: 8) {
-        presetButton("设为主号", value: "主号")
-        presetButton("设为小号", value: "小号")
+      WrappingHStack(spacing: 8, rowSpacing: 8) {
+        ForEach(d.agyAccountAliases, id: \.self) { label in
+          presetButton("设为\(label)", value: label)
+        }
         presetButton("撤销归属", value: "")
       }
+      .frame(maxWidth: .infinity, alignment: .leading)
 
       TextField("输入本地账号别名（如 主号 / 小号 / 工作号）", text: $alias)
         .textFieldStyle(.roundedBorder)
@@ -1703,31 +1705,50 @@ struct RequestDetailSheet: View {
           // 1. Metadata + Inline Account Attribution
           SurfaceCard(padding: 13, cornerRadius: 10) {
             VStack(alignment: .leading, spacing: 8) {
-              HStack {
+              if !event.session.isEmpty {
+                let aliases = d.agyAccountAliases
+                ViewThatFits(in: .horizontal) {
+                  HStack(spacing: 8) {
+                    Text("基础元数据")
+                      .font(.system(size: scaled(13, factor: uiScale), weight: .semibold))
+                      .foregroundStyle(AppTheme.textPrimary)
+                      .lineLimit(1)
+                      .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    HStack(spacing: 5) {
+                      ForEach(aliases, id: \.self) { label in
+                        Button("设为\(label)") { applyQuickAttribution(label) }
+                          .buttonStyle(.bordered)
+                          .controlSize(.mini)
+                          .fixedSize()
+                      }
+                      editAttributionButton
+                    }
+                  }
+                  VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                      Text("基础元数据")
+                        .font(.system(size: scaled(13, factor: uiScale), weight: .semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .lineLimit(1)
+                      Spacer(minLength: 8)
+                      editAttributionButton
+                    }
+                    WrappingHStack(spacing: 5, rowSpacing: 5) {
+                      ForEach(aliases, id: \.self) { label in
+                        Button("设为\(label)") { applyQuickAttribution(label) }
+                          .buttonStyle(.bordered)
+                          .controlSize(.mini)
+                          .fixedSize()
+                      }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                  }
+                }
+              } else {
                 Text("基础元数据")
                   .font(.system(size: scaled(13, factor: uiScale), weight: .semibold))
                   .foregroundStyle(AppTheme.textPrimary)
-                Spacer()
-                if !event.session.isEmpty {
-                  HStack(spacing: 5) {
-                    Button("设为主号") { applyQuickAttribution("主号") }
-                      .buttonStyle(.bordered)
-                      .controlSize(.mini)
-                    Button("设为小号") { applyQuickAttribution("小号") }
-                      .buttonStyle(.bordered)
-                      .controlSize(.mini)
-                    Button(editingAccount ? "取消" : "修改归属") {
-                      editingAccount.toggle()
-                      attributionError = nil
-                      if editingAccount {
-                        let raw = currentAccountLabel
-                        aliasInput = raw == "未归属" ? "" : raw.replacingOccurrences(of: "（推断）", with: "")
-                      }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.mini)
-                  }
-                }
               }
 
               if editingAccount {
@@ -1912,6 +1933,20 @@ struct RequestDetailSheet: View {
       .background(AppTheme.toolbarBackground)
     }
     .frame(width: scaled(560, factor: uiScale), height: scaled(620, factor: uiScale))
+  }
+
+  private var editAttributionButton: some View {
+    Button(editingAccount ? "取消" : "修改归属") {
+      editingAccount.toggle()
+      attributionError = nil
+      if editingAccount {
+        let raw = currentAccountLabel
+        aliasInput = raw == "未归属" ? "" : raw.replacingOccurrences(of: "（推断）", with: "")
+      }
+    }
+    .buttonStyle(.borderedProminent)
+    .controlSize(.mini)
+    .fixedSize()
   }
 
   private func metaRow(
