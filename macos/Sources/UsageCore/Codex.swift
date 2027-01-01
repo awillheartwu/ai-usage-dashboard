@@ -4,6 +4,15 @@ import Foundation
 
 enum Codex {
   static func read(_ url: URL, cursor: inout Cursor) throws -> [Event] {
+    try readDetailed(url, cursor: &cursor).events
+  }
+
+  struct ReadResult {
+    var events: [Event] = []
+    var timingHints: [CodexTimingHint] = []
+  }
+
+  static func readDetailed(_ url: URL, cursor: inout Cursor) throws -> ReadResult {
     let snapshot = try fileSnapshot(for: url)
     let timestamps = TimestampParser()
     let fallbackSession = url.deletingPathExtension().lastPathComponent
@@ -31,7 +40,7 @@ enum Codex {
         let hashes = try prefixAndBoundaryHashes(url: url, offset: offset)
         if hashes.prefix == state.prefixHash && hashes.boundary == state.boundaryHash {
           if offset == snapshot.size && snapshot.modifiedMicros == state.modifiedMicros {
-            return []
+            return ReadResult()
           }
           startOffset = offset
         } else {
@@ -89,7 +98,7 @@ enum Codex {
     } else {
       cursor.state = ""
     }
-    return scanner.events
+    return ReadResult(events: scanner.events, timingHints: scanner.timingHints)
   }
 
   private static let recentIDLimit = 512
@@ -100,6 +109,10 @@ enum Codex {
     Data("session_meta".utf8),
     Data("turn_context".utf8),
     Data("token_count".utf8),
+    Data("token_usage_record".utf8),
+    Data("task_started".utf8),
+    Data("item_completed".utf8),
+    Data("response_item".utf8),
   ]
 
   private enum ReadFailure: Error {
@@ -154,6 +167,9 @@ enum Codex {
     var lastTime: Double?
     var sessionTime: Double?
     var recent: [String] = []
+    // Optional fields synthesize decodeIfPresent for existing v1 cursors.
+    var lastBoundaryMs: Int64?
+    var pendingOutputs: [String: Int64]?
   }
 
   private struct TimestampParser {
@@ -196,6 +212,7 @@ enum Codex {
     let timestamps: TimestampParser
     let emitCutoff: Int64
     var state: ScanState
+    var timingHints: [CodexTimingHint] = []
     var seen: Set<String>
     var events: [Event] = []
 
@@ -243,7 +260,36 @@ enum Codex {
         if let body = payload ?? Optional(entry) {
           processTurnContext(body, entry: entry)
         }
+      case "token_usage_record":
+        processTokenCount(payload ?? entry, entry: entry, lineStart: lineStart, lineEnd: lineEnd, record: true)
+      case "response_item":
+        if let payload {
+          let passthrough = payload["internal_chat_message_metadata_passthrough"] as? [String: Any]
+          response(
+            type: payload["type"] as? String, role: payload["role"] as? String,
+            id: payload["id"] as? String,
+            created: passthrough?["create_time"] ?? payload["create_time"],
+            timestamp: entry["timestamp"])
+        }
       case "event_msg":
+        if let payload {
+          switch payload["type"] as? String {
+          case "task_started":
+            state.pendingOutputs = nil
+            state.lastBoundaryMs = Codex.int64Value(payload["started_at_ms"]) ?? millis(entry["timestamp"])
+          case "item_completed":
+            guard let item = payload["item"] as? [String: Any] else { return }
+            switch item["type"] as? String {
+            case "UserMessage":
+              state.lastBoundaryMs = Codex.int64Value(payload["completed_at_ms"] ?? item["completed_at_ms"])
+                ?? millis(entry["timestamp"])
+            case "Reasoning", "AgentMessage":
+              output(item["id"] as? String, at: Codex.int64Value(payload["started_at_ms"] ?? item["started_at_ms"]))
+            default: break
+            }
+          default: break
+          }
+        }
         if let payload, Codex.nonEmptyString(payload["type"]) == "token_count" {
           processTokenCount(payload, entry: entry, lineStart: lineStart, lineEnd: lineEnd)
         }
@@ -254,6 +300,47 @@ enum Codex {
       default:
         break
       }
+    }
+
+    private func millis(_ value: Any?) -> Int64? {
+      guard let date = timestamps.date(value) else { return nil }
+      return Int64(exactly: (date.timeIntervalSince1970 * 1000).rounded())
+    }
+
+    private mutating func output(_ id: String?, at ms: Int64?) {
+      guard let stem = CodexTimingHint.stem(id), let ms else { return }
+      var outputs = state.pendingOutputs ?? [:]
+      if outputs.count >= 64, outputs[stem] == nil {
+        outputs = Dictionary(
+          uniqueKeysWithValues: outputs.sorted { $0.value > $1.value }.prefix(32).map { ($0.key, $0.value) })
+      }
+      outputs[stem] = min(outputs[stem] ?? ms, ms)
+      state.pendingOutputs = outputs
+    }
+
+    private mutating func response(type: String?, role: String?, id: String?, created: Any?, timestamp: Any?) {
+      guard let type else { return }
+      if type.hasSuffix("_tool_call_output") || type == "function_call_output"
+        || role == "user" || role == "developer" {
+        state.lastBoundaryMs = millis(created) ?? millis(timestamp)
+      } else if type == "custom_tool_call" || type == "function_call" {
+        output(id, at: millis(created))
+      }
+    }
+
+    mutating func responseEdges(_ head: Data, _ tail: Data) {
+      let prefix = String(decoding: head, as: UTF8.self)
+      guard let payload = prefix.range(of: #""payload"\s*:\s*\{"#, options: .regularExpression) else { return }
+      let fields = prefix[payload.upperBound...]
+      let timestamp = prefix[..<payload.lowerBound].firstMatch(of: /"timestamp"\s*:\s*"?([^",}\s]+)/)?.1
+      let suffix = String(decoding: tail, as: UTF8.self)
+      let searchTail = suffix.range(of: "\"internal_chat_message_metadata_passthrough\"")
+        .map { suffix[$0.upperBound...] } ?? suffix[...]
+      let created = searchTail.matches(of: /"create_time"\s*:\s*"?([^",}\s]+)/).last?.1
+      response(type: fields.firstMatch(of: /"type"\s*:\s*"([^"]+)"/)?.1.description,
+        role: fields.firstMatch(of: /"role"\s*:\s*"([^"]+)"/)?.1.description,
+        id: fields.firstMatch(of: /"id"\s*:\s*"([^"]+)"/)?.1.description,
+        created: created.map(String.init), timestamp: timestamp.map(String.init))
     }
 
     private mutating func processSessionMeta(_ payload: [String: Any], entry: [String: Any]) {
@@ -312,11 +399,11 @@ enum Codex {
       _ payload: [String: Any],
       entry: [String: Any],
       lineStart: Int64,
-      lineEnd: Int64
+      lineEnd: Int64, record: Bool = false
     ) {
       let info = payload["info"] as? [String: Any]
-      let totalRaw = info?["total_token_usage"] ?? payload["total_token_usage"]
-      let lastRaw = info?["last_token_usage"] ?? payload["last_token_usage"]
+      let totalRaw = record ? payload["thread_token_usage"] : info?["total_token_usage"] ?? payload["total_token_usage"]
+      let lastRaw = record ? payload["usage"] : info?["last_token_usage"] ?? payload["last_token_usage"]
       guard let lastUsage = Codex.parseTokenUsage(lastRaw) else { return }
       let totalUsage = Codex.parseTokenUsage(totalRaw)
 
@@ -396,6 +483,18 @@ enum Codex {
         )
       }
 
+      var duration: Int?
+      var first: Int?
+      if record, let end = millis(entry["timestamp"]) {
+        let stem = CodexTimingHint.stem(payload["response_id"])
+        if let stem, let start = state.lastBoundaryMs,
+          let generated = state.pendingOutputs?.removeValue(forKey: stem),
+          let timing = CodexTimingHint.timing(start: start, first: generated, end: end) {
+          duration = timing.duration
+          first = timing.first
+        }
+        timingHints.append(CodexTimingHint(eventID: id, stem: stem, completedMs: end))
+      }
       events.append(
         Event(
           id: id,
@@ -409,8 +508,8 @@ enum Codex {
           write: cacheWrite.map { Int(clamping: $0) },
           reasoning: lastUsage.reasoning.map { Int(clamping: $0) },
           account: nil,
-          duration: nil,
-          first: nil,
+          duration: duration,
+          first: first,
           status: nil,
           source: "native",
           cost: nil,
@@ -461,6 +560,8 @@ enum Codex {
     }
 
     private mutating func resetSession() {
+      state.lastBoundaryMs = nil
+      state.pendingOutputs = nil
       state.session = nil
       state.model = nil
       state.sessionProvider = nil
@@ -491,6 +592,7 @@ enum Codex {
     // Keep only bounded metadata lines and never advance beyond the last newline.
     let limit = 8 * 1024 * 1024
     var pending = Data()
+    var tail: Data?
     var discarded = false
     var base = startOffset
     var consumedOffset = startOffset
@@ -501,19 +603,42 @@ enum Codex {
         while i < chunk.endIndex {
           let end = chunk[i...].firstIndex(of: 10) ?? chunk.endIndex
           if !discarded {
-            if pending.count + (end - i) > limit
-              || (pending.count >= 4096
-                && pending.prefix(512).range(of: Data(#""type":"response_item""#.utf8)) != nil)
-            {
+            var part = chunk[i..<end]
+            if pending.count < 512 {
+              let n = min(512 - pending.count, part.count)
+              pending.append(part.prefix(n))
+              part = part.dropFirst(n)
+              if pending.count == 512, pending.range(of: Data("response_item".utf8)) != nil,
+                String(decoding: pending, as: UTF8.self).firstMatch(of: /"type"\s*:\s*"response_item"/) != nil {
+                tail = Data()
+              }
+            }
+            if tail != nil {
+              if part.count >= 1024 {
+                tail = Data(part.suffix(1024))
+              } else {
+                let drop = max(0, (tail?.count ?? 0) + part.count - 1024)
+                tail?.removeFirst(drop)
+                tail?.append(part)
+              }
+            } else if pending.count + part.count > limit {
               discarded = true
               pending = Data()
             } else {
-              pending.append(chunk[i..<end])
+              pending.append(part)
             }
           }
           if end < chunk.endIndex {
             let next = base + Int64(end - chunk.startIndex) + 1
-            if !discarded && !pending.isEmpty {
+            if let suffix = tail {
+              if next - consumedOffset <= 1537 {
+                pending.append(suffix)
+                scanner.consume(line: pending, lineStart: consumedOffset, lineEnd: next)
+              } else {
+                scanner.responseEdges(pending, suffix)
+              }
+              tail = nil
+            } else if !discarded && !pending.isEmpty {
               scanner.consume(line: pending, lineStart: consumedOffset, lineEnd: next)
             }
             consumedOffset = next

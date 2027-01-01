@@ -762,6 +762,10 @@ public actor Store {
         DELETE FROM links WHERE native NOT IN (SELECT id FROM events)
           OR imported NOT IN (SELECT id FROM events)
         """)
+      try db.exec("""
+        DELETE FROM records WHERE key GLOB 'codex_alias:*'
+          AND NOT EXISTS (SELECT 1 FROM events WHERE id = json_extract(CAST(records.value AS TEXT), '$'))
+        """)
       return deleted
     }
     if count > 0 {
@@ -1096,6 +1100,122 @@ public actor Store {
     }
     if choices.count == 1 { try db.link(native: event.id, imported: choices[0]) }
   }
+  private struct TimingEntry: Codable {
+    var eventID: String?
+    var end: Int64?
+    var sample: CodexLogs.Sample?
+    var timestamp: Int64 { end ?? sample?.start ?? 0 }
+  }
+
+  private func updateTiming(_ event: Event, duration: Int, first: Int) throws {
+    var updated = event
+    updated.duration = duration
+    updated.first = first
+    try db.query("UPDATE events SET duration=?, first_ms=?, value=? WHERE id=?",
+      [duration, first, try JSONEncoder().encode(updated), event.id])
+  }
+
+  // Keep a durable alias for upgraded v1 rows. A second force scan must still find
+  // the original linked ID after duration is populated and the timing cache expires.
+  private func writeRequest(_ event: Event, checkLegacy: Bool, claimed: Set<String>) throws -> String {
+    let aliasKey = "codex_alias:" + event.id
+    let alias: String? = try db.get(aliasKey)
+    var existing: Event?
+    try db.query("SELECT value FROM events WHERE id=?", [alias ?? event.id]) {
+      existing = try db.decoded($0)
+    }
+    if existing == nil && checkLegacy {
+      let t = event.time.timeIntervalSince1970
+      var matches: [Event] = []
+      try db.query("""
+        SELECT value FROM events WHERE signature=? AND session=? AND time BETWEEN ? AND ?
+        AND source='native' AND id LIKE 'codex-%' AND duration IS NULL AND host IS ?
+        """, [event.signature, event.session, t - 2, t + 600, event.host ?? NSNull()]) {
+        guard matches.count < 2 else { return }
+        let match: Event = try db.decoded($0)
+        if !claimed.contains(match.id) { matches.append(match) }
+      }
+      if matches.count == 1 {
+        existing = matches[0]
+        try db.put(aliasKey, matches[0].id)
+      }
+    }
+    guard let existing else {
+      try db.write(event)
+      return event.id
+    }
+    if existing.duration == nil, let duration = event.duration, let first = event.first {
+      try updateTiming(existing, duration: duration, first: first)
+    }
+    return existing.id
+  }
+
+  private func calibrate(home: URL, extra: [URL], requests: [String: TimingEntry], since: Int64) throws -> Int {
+    let cacheKey = "codex_timing_cache_v1"
+    var roots = Set([home.appendingPathComponent(".codex")])
+    for root in extra {
+      roots.insert(root)
+      roots.insert(root.appendingPathComponent(".codex"))
+      if ["sessions", "archived_sessions"].contains(root.lastPathComponent) {
+        roots.insert(root.deletingLastPathComponent())
+      }
+    }
+    var samples: [String: CodexLogs.Sample] = [:]
+    var cursors: [String: CodexLogsCursor] = [:]
+    for root in roots {
+      let url = root.appendingPathComponent("logs_2.sqlite").standardizedFileURL
+      guard FileManager.default.fileExists(atPath: url.path) else { continue }
+      let key = "codex_logs:" + CodexTimingHint.sessionKey(url.path)
+      let old: CodexLogsCursor = try db.get(key) ?? CodexLogsCursor()
+      var cursor = old
+      samples.merge(CodexLogs.read(url, cursor: &cursor, since: since)) { current, _ in current }
+      if cursor != old { cursors[key] = cursor }
+    }
+
+    var changed = 0
+    let expiry: Int64? = try db.get(cacheKey + ":oldest")
+    let refresh = !requests.isEmpty || !samples.isEmpty || (expiry.map { $0 < since } ?? false)
+    guard refresh || !cursors.isEmpty else { return 0 }
+    try db.transaction {
+      for (key, cursor) in cursors { try db.put(key, cursor) }
+      guard refresh else { return }
+      var cache: [String: TimingEntry] = try db.get(cacheKey) ?? [:]
+      cache = cache.filter { $0.value.timestamp >= since }
+      for (key, request) in requests {
+        cache[key, default: TimingEntry()].eventID = request.eventID
+        cache[key]?.end = request.end
+      }
+      for (key, var sample) in samples {
+        if let old = cache[key]?.sample, old.start == sample.start {
+          sample.first = [old.first, sample.first].compactMap { $0 }.min()
+        }
+        cache[key, default: TimingEntry()].sample = sample
+      }
+      for key in Set(requests.keys).union(samples.keys) {
+        guard let entry = cache[key], let id = entry.eventID, let sample = entry.sample,
+          let first = sample.first, let end = entry.end,
+          let timing = CodexTimingHint.timing(start: sample.start, first: first, end: end)
+        else { continue }
+        var event: Event?
+        try db.query("SELECT value FROM events WHERE id=? AND source='native' AND host IS NULL", [id]) {
+          event = try db.decoded($0)
+        }
+        if let event, event.duration != timing.duration || event.first != timing.first {
+          try updateTiming(event, duration: timing.duration, first: timing.first)
+          if requests[key] == nil { changed += 1 }
+        }
+        cache.removeValue(forKey: key)
+      }
+      if cache.count > 4000 {
+        cache = Dictionary(uniqueKeysWithValues: cache.sorted { $0.value.timestamp > $1.value.timestamp }
+          .prefix(4000).map { ($0.key, $0.value) })
+      }
+      try db.put(cacheKey, cache)
+      try db.put(cacheKey + ":oldest", cache.values.map(\.timestamp).min() ?? Int64.max)
+    }
+    return changed
+  }
+
   // Cache only stamps, never the decoded parser state or raw session paths.
   private var scanStamps = [String: String]()
   private var scanVersion: Int64?
@@ -1114,6 +1234,8 @@ public actor Store {
     if scanVersion != version || force { scanStamps.removeAll() }
     scanVersion = version
     var report = Scan()
+    let since = Int64(Date().addingTimeInterval(-72 * 3600).timeIntervalSince1970 * 1000)
+    var requests: [String: TimingEntry] = [:]
     var hasImports: Bool?
     var obsolete = try cursorKeys()
     var complete = true
@@ -1213,9 +1335,13 @@ public actor Store {
           {
             cursor = Cursor()
           }
+          var hints: [String: CodexTimingHint] = [:]
           var events = try autoreleasepool {
             if claude { return try Claude.read(url, cursor: &cursor) }
-            return try agy ? AGY.read(url, cursor: &cursor) : Codex.read(url, cursor: &cursor)
+            if agy { return try AGY.read(url, cursor: &cursor) }
+            let result = try Codex.readDetailed(url, cursor: &cursor)
+            for hint in result.timingHints { hints[hint.eventID] = hint }
+            return result.events
           }
           if entry.host != nil || (agy && entry.defaultAgyAccount != nil) {
             for idx in events.indices {
@@ -1232,13 +1358,27 @@ public actor Store {
             try db.query("SELECT 1 FROM events WHERE source!='native' LIMIT 1") { _ in found = true }
             hasImports = found
           }
+          var pending: [String: TimingEntry] = [:]
+          // Requests with identical usage can arrive within two seconds of one another.
+          var claimed = force ? Set(hints.keys) : Set<String>()
           try db.transaction {
             for event in events {
-              try db.write(event)
+              if let hint = hints[event.id] {
+                let id = try writeRequest(event, checkLegacy: force, claimed: claimed)
+                if force { claimed.insert(id) }
+                if entry.host == nil, !event.session.isEmpty, let stem = hint.stem, hint.completedMs >= since {
+                  pending[CodexTimingHint.sessionKey(event.session) + stem] =
+                    TimingEntry(eventID: id, end: hint.completedMs)
+                }
+                if id != event.id { continue }
+              } else {
+                try db.write(event)
+              }
               if hasImports == true { try reconcile(event) }
             }
             try db.put(key, FileState(stamp: stamp, cursor: cursor))
           }
+          requests.merge(pending) { _, latest in latest }
           if scanStamps.count < 2048 || scanStamps[key] != nil { scanStamps[key] = stamp }
           if !events.isEmpty, let cached = modelCache {
             let newModels = Set(events.map(\.model)).subtracting(cached)
@@ -1250,6 +1390,7 @@ public actor Store {
         } catch { report.errors[kind, default: 0] += 1 }
       }
     }
+    report.changes += try calibrate(home: home, extra: extra, requests: requests, since: since)
     if complete && report.errors.isEmpty && !obsolete.isEmpty {
       try db.transaction {
         for key in obsolete {
