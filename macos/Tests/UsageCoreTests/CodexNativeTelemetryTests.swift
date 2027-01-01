@@ -52,7 +52,7 @@ final class CodexNativeTelemetryTests: XCTestCase {
 
       """
     let largeTool = """
-      {"timestamp":\(t+4),"type":"response_item","payload":{"type":"custom_tool_call","id":"ctc_0123456789abcdef22","input":"\(String(repeating: "x", count: 9_000_000))","internal_chat_message_metadata_passthrough":{"create_time":\(t+3)}}}
+      {"timestamp":\(t+4),"type":"response_item","payload":{"type":"custom_tool_call","input":"\(String(repeating: "x", count: 9_000_000))","id":"ctc_0123456789abcdef22","internal_chat_message_metadata_passthrough":{"create_time":\(t+3)}}}
 
       """
     for (tool, includeReasoning) in [(smallTool, false), (largeTool, false), (largeTool, true)] {
@@ -161,5 +161,119 @@ final class CodexNativeTelemetryTests: XCTestCase {
       XCTAssertEqual(events.first?.duration, 5000)
       XCTAssertEqual(events.first?.first, 1500)
     }
+  }
+
+  func testArchiveMovePreservesLegacyLink() async throws {
+    let directory = home.appendingPathComponent("store")
+    let store = try Store(directory: directory)
+    try Data((start + count).utf8).write(to: file)
+    _ = try await store.scan(home: home)
+    let old = try await store.events(from: .distantPast, to: .distantFuture)
+    let id = try XCTUnwrap(old.first?.id)
+    var db: OpaquePointer?
+    XCTAssertEqual(
+      sqlite3_open(directory.appendingPathComponent("usage.sqlite").path, &db), SQLITE_OK)
+    defer { sqlite3_close(db) }
+    XCTAssertEqual(
+      sqlite3_exec(db, "INSERT INTO links VALUES('\(id)','fixture')", nil, nil, nil), SQLITE_OK)
+    try Data((start + reasoning + record + count).utf8).write(to: file)
+    let archive = home.appendingPathComponent(".codex/archived_sessions")
+    try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
+    try FileManager.default.moveItem(
+      at: file, to: archive.appendingPathComponent(file.lastPathComponent))
+    _ = try await store.scan(home: home)
+    let events = try await store.events(from: .distantPast, to: .distantFuture)
+    XCTAssertEqual(events.map(\.id), [id])
+    XCTAssertEqual(events.first?.duration, 5000)
+    XCTAssertEqual(events.first?.first, 1500)
+    var statement: OpaquePointer?
+    defer { sqlite3_finalize(statement) }
+    XCTAssertEqual(
+      sqlite3_prepare_v2(
+        db, "SELECT 1 FROM links WHERE native='\(id)' AND imported='fixture'", -1, &statement, nil),
+      SQLITE_OK)
+    XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
+  }
+
+  func testSameUsageDistinctTotalsUpgradeTwice() async throws {
+    let store = try Store(directory: home.appendingPathComponent("store"))
+    let total = #"{"input_tokens":200,"output_tokens":40,"total_tokens":240}"#
+    let secondCount = count.replacingOccurrences(of: "\(t+15)", with: "\(t+25)")
+      .replacingOccurrences(
+        of: "\"total_token_usage\":" + usage, with: "\"total_token_usage\":" + total)
+    let secondRecord = record.replacingOccurrences(of: "\(t+5)", with: "\(t+20)")
+      .replacingOccurrences(
+        of: "\"thread_token_usage\":" + usage, with: "\"thread_token_usage\":" + total
+      )
+      .replacingOccurrences(of: "resp_0123", with: "resp_4567")
+    let secondReasoning = reasoning.replacingOccurrences(of: "rs_0123", with: "rs_4567")
+      .replacingOccurrences(of: "\(t*1000+1500)", with: "\(t*1000+17000)")
+    try Data((start + count + secondCount).utf8).write(to: file)
+    _ = try await store.scan(home: home)
+    let old = try await store.events(from: .distantPast, to: .distantFuture)
+    XCTAssertEqual(old.count, 2)
+    try Data(
+      (start + reasoning + record + count + secondReasoning + secondRecord + secondCount).utf8
+    ).write(to: file)
+    for _ in 0..<2 {
+      _ = try await store.scan(home: home, force: true)
+      let events = try await store.events(from: .distantPast, to: .distantFuture)
+      XCTAssertEqual(events.map(\.id), old.map(\.id))
+      XCTAssertEqual(events.map(\.duration), [20000, 5000])
+      XCTAssertEqual(events.map(\.first), [17000, 1500])
+    }
+  }
+
+  func testDelayedCountMergesExactLegacyOutsideFallbackWindow() async throws {
+    let store = try Store(directory: home.appendingPathComponent("store"))
+    let delayed = count.replacingOccurrences(of: "\(t+15)", with: "\(t+700)")
+    try Data((start + delayed).utf8).write(to: file)
+    _ = try await store.scan(home: home)
+    let old = try await store.events(from: .distantPast, to: .distantFuture)
+    try Data((start + reasoning + record).utf8).write(to: file)
+    _ = try await store.scan(home: home, force: true)
+    let handle = try FileHandle(forWritingTo: file)
+    try handle.seekToEnd()
+    try handle.write(contentsOf: Data(delayed.utf8))
+    try handle.close()
+    _ = try await store.scan(home: home)
+    let events = try await store.events(from: .distantPast, to: .distantFuture)
+    XCTAssertEqual(events.map(\.id), old.map(\.id))
+    XCTAssertEqual(events.first?.duration, 5000)
+    XCTAssertEqual(events.first?.first, 1500)
+  }
+
+  func testWALWithoutSharedMemoryLeavesDirectoryUntouched() throws {
+    let writer = home.appendingPathComponent("writer.sqlite")
+    var db: OpaquePointer?
+    XCTAssertEqual(sqlite3_open(writer.path, &db), SQLITE_OK)
+    defer { sqlite3_close(db) }
+    let setup = "PRAGMA journal_mode=WAL;" + sampling + "PRAGMA wal_checkpoint(TRUNCATE);"
+    XCTAssertEqual(sqlite3_exec(db, setup, nil, nil, nil), SQLITE_OK)
+    let main = try Data(contentsOf: writer)
+    try main.write(to: logs)
+    let wal = URL(fileURLWithPath: logs.path + "-wal")
+    let shm = logs.path + "-shm"
+    var cursor = CodexLogsCursor()
+    XCTAssertEqual(main[18], 2)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: wal.path))
+    XCTAssertTrue(CodexLogs.read(logs, cursor: &cursor, since: 0).isEmpty)
+    XCTAssertEqual(cursor.lastLogID, 1)
+    XCTAssertEqual(try Data(contentsOf: logs), main)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: wal.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: shm))
+
+    // Capture a committed WAL before the last writer closes and checkpoints it.
+    XCTAssertEqual(sqlite3_exec(db, output, nil, nil, nil), SQLITE_OK)
+    let frames = try Data(contentsOf: URL(fileURLWithPath: writer.path + "-wal"))
+    try frames.write(to: wal)
+    let result = CodexLogs.read(logs, cursor: &cursor, since: 0)
+    XCTAssertEqual(result.values.first?.first, (t + 1) * 1000 + 100)
+    XCTAssertEqual(cursor.lastLogID, 3)
+    XCTAssertNotNil(cursor.snapshotFingerprint)
+    XCTAssertTrue(CodexLogs.read(logs, cursor: &cursor, since: 0).isEmpty)
+    XCTAssertEqual(try Data(contentsOf: logs), main)
+    XCTAssertEqual(try Data(contentsOf: wal), frames)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: shm))
   }
 }

@@ -6,6 +6,7 @@ struct CodexTimingHint {
   let eventID: String
   let stem: String?
   let completedMs: Int64
+  var legacyID: String?
 
   static func stem(_ value: Any?) -> String? {
     guard let text = value as? String, let separator = text.firstIndex(of: "_") else { return nil }
@@ -29,6 +30,7 @@ struct CodexTimingHint {
 }
 
 struct CodexLogsCursor: Codable, Equatable {
+  var snapshotFingerprint: String?
   var inode: UInt64 = 0
   var lastLogID: Int64 = 0
   var starts: [String: Int64] = [:]
@@ -45,8 +47,49 @@ enum CodexLogs {
       attrs[.type] as? FileAttributeType == .typeRegular,
       let inode = attrs[.systemFileNumber] as? UInt64
     else { return [:] }
+    let fm = FileManager.default
+    var name = url.path
+    var flags = SQLITE_OPEN_READONLY
+    var temporary: URL?
+    var fingerprint: String?
+    defer { if let temporary { try? fm.removeItem(at: temporary) } }
+    do {
+      let file = try FileHandle(forReadingFrom: url)
+      defer { try? file.close() }
+      guard let header = try file.read(upToCount: 100), header.count == 100 else { return [:] }
+      if (header[18] == 2 || header[19] == 2), !fm.fileExists(atPath: name + "-shm") {
+        if !fm.fileExists(atPath: name + "-wal") {
+          name = url.absoluteString + "?mode=ro&immutable=1"
+          flags |= SQLITE_OPEN_URI
+        } else {
+          // SQLite may create shared memory even for a read-only connection.
+          // Recover an orphan WAL only inside a private disposable directory.
+          func stamp() throws -> String {
+            try [url.path, url.path + "-wal"].map { path in
+              let a = try fm.attributesOfItem(atPath: path)
+              guard a[.type] as? FileAttributeType == .typeRegular,
+                let size = a[.size] as? UInt64, let time = a[.modificationDate] as? Date
+              else { throw CocoaError(.fileReadUnknown) }
+              return "\(size):\(time.timeIntervalSince1970.bitPattern)"
+            }.joined(separator: "|")
+          }
+          fingerprint = try stamp()
+          if inode == cursor.inode && fingerprint == cursor.snapshotFingerprint { return [:] }
+          let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+          try fm.createDirectory(at: directory, withIntermediateDirectories: false,
+            attributes: [.posixPermissions: 0o700])
+          temporary = directory
+          name = directory.appendingPathComponent("snapshot.db").path
+          for suffix in ["", "-wal"] {
+            try fm.copyItem(atPath: url.path + suffix, toPath: name + suffix)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: name + suffix)
+          }
+          guard try stamp() == fingerprint else { return [:] }
+        }
+      }
+    } catch { return [:] }
     var handle: OpaquePointer?
-    guard sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
+    guard sqlite3_open_v2(name, &handle, flags, nil) == SQLITE_OK,
       let db = handle
     else {
       sqlite3_close(handle)
@@ -54,7 +97,7 @@ enum CodexLogs {
     }
     defer { sqlite3_close(db) }
     sqlite3_busy_timeout(db, 2000)
-    guard sqlite3_exec(db, "BEGIN", nil, nil, nil) == SQLITE_OK else { return [:] }
+    guard sqlite3_exec(db, "PRAGMA query_only=ON; BEGIN", nil, nil, nil) == SQLITE_OK else { return [:] }
     defer { sqlite3_exec(db, "ROLLBACK", nil, nil, nil) }
 
     var bounds: OpaquePointer?
@@ -65,6 +108,7 @@ enum CodexLogs {
     let high = sqlite3_column_int64(bounds, 0)
     var next = cursor
     if next.inode != inode || high < next.lastLogID { next = CodexLogsCursor(inode: inode) }
+    next.snapshotFingerprint = fingerprint
     next.starts = next.starts.filter { $0.value >= since }
     if high == next.lastLogID {
       cursor = next

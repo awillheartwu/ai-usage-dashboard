@@ -8,8 +8,10 @@ enum Codex {
   }
 
   struct ReadResult {
+    var coldStart = false
     var events: [Event] = []
     var timingHints: [CodexTimingHint] = []
+    var legacyAliases: [String: String] = [:]
   }
 
   static func readDetailed(_ url: URL, cursor: inout Cursor) throws -> ReadResult {
@@ -98,7 +100,8 @@ enum Codex {
     } else {
       cursor.state = ""
     }
-    return ReadResult(events: scanner.events, timingHints: scanner.timingHints)
+    return ReadResult(coldStart: startOffset == 0, events: scanner.events,
+      timingHints: scanner.timingHints, legacyAliases: scanner.legacyAliases)
   }
 
   private static let recentIDLimit = 512
@@ -170,6 +173,15 @@ enum Codex {
     // Optional fields synthesize decodeIfPresent for existing v1 cursors.
     var lastBoundaryMs: Int64?
     var pendingOutputs: [String: Int64]?
+    var lastRecordEventID: String?
+    var lastRecordTotal: TokenUsage?
+    var lastRecordLast: TokenUsage?
+
+    mutating func clearRecord() {
+      lastRecordEventID = nil
+      lastRecordTotal = nil
+      lastRecordLast = nil
+    }
   }
 
   private struct TimestampParser {
@@ -213,6 +225,7 @@ enum Codex {
     let emitCutoff: Int64
     var state: ScanState
     var timingHints: [CodexTimingHint] = []
+    var legacyAliases: [String: String] = [:]
     var seen: Set<String>
     var events: [Event] = []
 
@@ -334,12 +347,16 @@ enum Codex {
       let fields = prefix[payload.upperBound...]
       let timestamp = prefix[..<payload.lowerBound].firstMatch(of: /"timestamp"\s*:\s*"?([^",}\s]+)/)?.1
       let suffix = String(decoding: tail, as: UTF8.self)
-      let searchTail = suffix.range(of: "\"internal_chat_message_metadata_passthrough\"")
+      let metadata = suffix.range(of: "\"internal_chat_message_metadata_passthrough\"")
+      let beforeMetadata = metadata.map { suffix[..<$0.lowerBound] } ?? suffix[...]
+      let id = fields.firstMatch(of: /"id"\s*:\s*"([^"]+)"/)?.1.description
+        ?? beforeMetadata.matches(of: /(?:^|[^A-Za-z0-9_])"id"\s*:\s*"([^"]+)"/).last?.1.description
+      let searchTail = metadata
         .map { suffix[$0.upperBound...] } ?? suffix[...]
       let created = searchTail.matches(of: /"create_time"\s*:\s*"?([^",}\s]+)/).last?.1
       response(type: fields.firstMatch(of: /"type"\s*:\s*"([^"]+)"/)?.1.description,
         role: fields.firstMatch(of: /"role"\s*:\s*"([^"]+)"/)?.1.description,
-        id: fields.firstMatch(of: /"id"\s*:\s*"([^"]+)"/)?.1.description,
+        id: id,
         created: created.map(String.init), timestamp: timestamp.map(String.init))
     }
 
@@ -452,9 +469,23 @@ enum Codex {
 
       let shouldEmit = shouldEmitEvent(total: totalUsage, last: lastUsage)
       updateBaseline(total: totalUsage, last: lastUsage)
-      guard shouldEmit, lastUsage.measured else { return }
-
       let session = state.session ?? ""
+      if !shouldEmit, !record, let request = state.lastRecordEventID,
+        let previousLast = state.lastRecordLast,
+        (totalUsage != nil && totalUsage == state.lastRecordTotal)
+          || (totalUsage?.total != nil && totalUsage?.total == state.lastRecordTotal?.total)
+          || (totalUsage == nil && state.lastRecordTotal == nil && lastUsage == previousLast) {
+        let legacy = Codex.makeEventID(session: session.isEmpty ? fallbackSession : session,
+          timeKey: timeKey, total: totalUsage, last: lastUsage)
+        if timingHints.last?.eventID == request {
+          timingHints[timingHints.count - 1].legacyID = legacy
+        } else if lineEnd > emitCutoff {
+          legacyAliases[request] = legacy
+        }
+        state.clearRecord()
+      }
+      guard shouldEmit, lastUsage.measured else { return }
+      state.clearRecord()
       let provider = Codex.canonicalProvider(
         model: state.model,
         turnProvider: state.turnProvider,
@@ -486,6 +517,9 @@ enum Codex {
       var duration: Int?
       var first: Int?
       if record, let end = millis(entry["timestamp"]) {
+        state.lastRecordEventID = id
+        state.lastRecordTotal = totalUsage
+        state.lastRecordLast = lastUsage
         let stem = CodexTimingHint.stem(payload["response_id"])
         if let stem, let start = state.lastBoundaryMs,
           let generated = state.pendingOutputs?.removeValue(forKey: stem),
@@ -562,6 +596,7 @@ enum Codex {
     private mutating func resetSession() {
       state.lastBoundaryMs = nil
       state.pendingOutputs = nil
+      state.clearRecord()
       state.session = nil
       state.model = nil
       state.sessionProvider = nil
