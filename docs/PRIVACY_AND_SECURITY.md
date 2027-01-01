@@ -1,6 +1,6 @@
 # 本地数据隐私与安全声明
 
-本声明适用于本仓库的 macOS 原生应用（`macos/`，`AIUsage.app`）与本地 Web 面板（`server.mjs`）。它描述当前实现的数据流、磁盘落盘边界与核验方法，不适用于第三方修改版本或自行重新打包的构建。最后复核日期为 2026-12-20。代码更新后，请以文末核验命令与实际源码为准。
+本声明适用于本仓库的 macOS 原生应用（`macos/`，`AIUsage.app`）与本地 Web 面板（`server.mjs`）。它描述当前实现的数据流、磁盘落盘边界与核验方法，不适用于第三方修改版本或自行重新打包的构建。最后复核日期为 2027-01-01。代码更新后，请以文末核验命令与实际源码为准。
 
 ## 一、核心承诺
 
@@ -8,7 +8,7 @@
 - **零云端上传**。本项目没有自建远端服务，也不把本地统计库、会话内容、配置、账号信息或分析结果上传到任何项目方或第三方服务器。公开价格表与参考汇率请求均为匿名只读获取，不携带任何用户数据。
 - **零遥测、零埋点、零追踪**。不接入分析、崩溃上报、广告、设备指纹或远程配置 SDK。Swift 包只使用系统框架与 SQLite3，Web 面板没有 npm 依赖。
 - **零外部代理接管**。不拦截、不转发、不记录 Codex、Antigravity、CC Switch、OpenCodex、Chrome 或其他软件的流量，不控制浏览器，不注入其他进程，不替代任何官方客户端。
-- **绝不修改第三方原始配置与登录态**。不写入 Codex、Claude Code、Antigravity、CC Switch、OpenCodex、Chrome 的配置、会话文件、数据库、Cookie 或钥匙串项，不切换账号。Claude Code 额度仅以 100% 本地只读方式解析 `~/.claude.json`（及可选 `~/.cc-switch/claude-accounts/*/config/.claude.json`）中的 `cachedUsageUtilization` 缓存字段，不读取 `Claude Code-credentials` 等钥匙串项，也不向 Anthropic 发起任何网络请求。可选 T3 实时查询使用独立临时登录副本，官方 CLI 可能在其中续期。除此以外，原生应用只写自己的应用数据目录、自己的偏好设置、自己的钥匙串项、用户在保存对话框中主动选择的数据库备份导出文件（`0600` 权限），以及自己的桌面小组件快照。Web 面板只写自己的 `.cache/`。
+- **绝不修改第三方原始配置与登录态**。不写入 Codex、Claude Code、Antigravity、CC Switch、OpenCodex、Chrome 的配置、会话文件、数据库、Cookie 或钥匙串项，不切换账号。Codex 0.180.0+ 原生请求级 TTFT / TPS 仅以 100% 本地只读方式解析 `~/.codex/sessions/**/*.jsonl`（及归档目录）与本机 `~/.codex/logs_2.sqlite`，不依赖 OpenCodex 代理且不修改 `~/.codex/config.toml`（若用户同时使用 OpenCodex，原生记录仍与 `oc` 记录精确去重关联）。其中读取 `~/.codex/logs_2.sqlite` 采用四路零写入只读策略（`SQLITE_OPEN_READONLY`、无 `-wal` 时或孤立 `-shm` 时强制 `immutable=1`、仅有未归并 `-wal` 时复制到受限临时快照再只读），确保绝不在 `~/.codex/` 目录新建 `-wal`/`-shm` 文件，且不将其加入 FSEvents 监听。Claude Code 额度仅以 100% 本地只读方式解析 `~/.claude.json`（及可选 `~/.cc-switch/claude-accounts/*/config/.claude.json`）中的 `cachedUsageUtilization` 缓存字段，不读取 `Claude Code-credentials` 等钥匙串项，也不向 Anthropic 发起任何网络请求。可选 T3 实时查询使用独立临时登录副本，官方 CLI 可能在其中续期。除此以外，原生应用只写自己的应用数据目录、自己的偏好设置、自己的钥匙串项、用户在保存对话框中主动选择的数据库备份导出文件（`0600` 权限），以及自己的桌面小组件快照。Web 面板只写自己的 `.cache/`。
 - **在设置中可控的本地历史保留**。本地用量历史默认仅保留最近 180 天，可在设置中改为 90 天、180 天、365 天或永久保留。清理出过期记录并发生删除后会执行 SQLite `VACUUM` 回收磁盘空间，只作用于本应用自己的数据库。
 - **最小必要外联**。应用只访问你启用来源对应的官方额度端点、启动本机已登录的官方 CLI 查询额度，以及获取可关闭的匿名公开模型价格表与参考汇率。外联目标见下方“出站网络目标”。
 
@@ -26,7 +26,7 @@
 
 | 位置或通道 | 保存什么 | 明确不保存 |
 | --- | --- | --- |
-| 本地 SQLite：`~/Library/Application Support/AIUsage/usage.sqlite`（及可能存在的 `-wal`、`-shm` 文件） | 事件 ID、时间、供应商、模型名、会话标识、各类 Token 计数、账号字段（若事件带有；原生采集通常为空）、耗时与首字耗时、状态、来源、估算费用与币种。原生事件与可选导入事件的去重关联。脱敏额度快照，包括窗口名称、剩余比例、重置时间、燃烧率、预计耗尽时间、来源与账号标签、过期标记。扫描游标，包括文件指纹与偏移。`records` 表还保存同步得到的公开模型价格表、公开 USD/CNY 参考汇率、来源名称与更新时间，不含用户数据。本地用量历史默认保留最近 180 天，可在设置中调整；过期事件自动清理后执行 `VACUUM` 回收空间。 | 提示词、模型回复、代码正文、工具调用与工具返回内容、原始请求体、原始日志、明文邮箱、OAuth Token、API Key、Cookie 明文、Chrome Safe Storage 密钥、密码。 |
+| 本地 SQLite：`~/Library/Application Support/AIUsage/usage.sqlite`（及可能存在的 `-wal`、`-shm` 文件） | 事件 ID、时间、供应商、模型名、会话标识、各类 Token 计数、账号字段（若事件带有；原生采集通常为空）、耗时与首字耗时、状态、来源、估算费用与币种。原生事件与可选导入事件的去重关联。脱敏额度快照，包括窗口名称、剩余比例、重置时间、燃烧率、预计耗尽时间、来源与账号标签、过期标记。扫描游标，包括文件指纹、偏移、`logs_2.sqlite` 主键游标与经 SHA-256 脱敏的短期（72h / 最多 4000 条）请求时序校准缓存。`records` 表还保存同步得到的公开模型价格表、公开 USD/CNY 参考汇率、来源名称与更新时间，不含用户数据。本地用量历史默认保留最近 180 天，可在设置中调整；过期事件自动清理后执行 `VACUUM` 回收空间。 | 提示词、模型回复、代码正文、工具调用与工具返回内容、原始请求体、原始日志正文（包括 `logs_2.sqlite` 原始日志文本与路径）、明文邮箱、OAuth Token、API Key、Cookie 明文、Chrome Safe Storage 密钥、密码。 |
 | 本机偏好：`UserDefaults`（`local.aiusage.desktop` 的 `settings` 键） | 界面与来源偏好：启用的来源、菜单栏模式与供应商、时间范围与排序分页、外观、启用槽位、Gemini Cookie 模式、Chrome profile 名称、自定义模型价格及生效日期、手动会话归属（`provider\|session` 到账号别名）、用户选择的本地文件路径与别名、提醒与登录启动开关、显示币种（USD/人民币）、手动 USD/CNY 汇率、自动同步公开价格与汇率开关、本地历史保留期限、各数据源轮询间隔、弹窗紧凑或展开全部 AGY 账号的开关。 | DeepSeek API Key、手动 Gemini Cookie、`Cookie` 请求头、原始邮箱、OAuth Token、会话正文。 |
 | macOS 钥匙串 | 本应用自己的 Generic Password 项。`local.aiusage.deepseek` / `balance` 保存你主动配置的 DeepSeek API Key。`local.aiusage.gemini` / `manual` 保存你主动粘贴的手动 Gemini Cookie。两者只在刷新时读入内存。 | 已采集的用量、会话、日志或邮箱。不创建、不修改、不导出 `Chrome Safe Storage`。只有你启用 Chrome 自动读取时，才通过系统钥匙串只读申请访问该既有条目。 |
 | 进程内存 | 解析中的事件元数据、统计快照、解密后的 Gemini Cookie 请求头与 Chrome Safe Storage 密钥、DeepSeek API Key、T3 归属计算中的临时邮箱字符串及其 SHA-256、额度查询响应、公开价格表与参考汇率解析结果。 | 不主动写入日志、通知或小组件快照。Cookie、密钥、原始邮箱与 OAuth Token 随请求或作用域结束释放，不进入持久化层。 |

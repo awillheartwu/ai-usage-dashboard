@@ -41,6 +41,14 @@ pgrep -fl 'codex app-server|agy usage' || true
 - [ ] 亲自启用系统通知与登录启动，确认系统授权和下次登录的实际效果。低额度按阈值跨越提醒，余额提醒按 DeepSeek 返回的可用状态变化触发。
 - [ ] 退出并重开应用，确认偏好、历史统计与手动归属保留；确认应用没有修改 Codex、Antigravity、CC Switch、OpenCodex 或 Chrome 的原始文件。
 
+### Codex 原生请求级性能遥测（TTFT / TPS）
+
+- [ ] 发起包含耗时工具调用（例如 `sleep 3`）的 Codex 对话（支持官方原生 WebSocket / HTTP 直连或经由 OpenCodex 代理）：在「请求记录」与「性能」页核对新请求的 `duration` 与首字延迟（TTFT）均已自动填充，且中间工具执行耗时未被计入模型生成耗时。
+- [ ] 对带思考过程（Reasoning）的模型核对生成速度（TPS）：确认按含思考起点的 `genStart` 同口径计算，无异常虚高。
+- [ ] 只读与零干扰核验：用 `lsof -p <AIUsage PID>` 核对应用对 `~/.codex/logs_2.sqlite` 无常驻打开句柄，未在 `~/.codex/` 新建 `-wal`/`-shm` 文件，且 `~/.codex/config.toml` 内容与修改时间未被改动。
+- [ ] 远端同步与自定义提供商兜底：远程机器（如 WSL / Linux）仅同步轻量 `rollout-*.jsonl`（不同步 `logs_2.sqlite`）时，远端 Codex 会话以及使用随机 UUID `response_id` 的自定义 Responses API 提供商（如原生 DeepSeek）均可通过 `token_usage_record` + `item_completed.started_at_ms` 正常产出纯 rollout 测速。
+- [ ] 兼容与防重：同时启用 OpenCodex 时，原生记录与 `oc` 记录通过 `links` 表精确去重且不翻倍；执行「重新扫描全部」或发生会话归档移动时，旧记录原地升级并保留既有链接，不重复计数。
+
 ## 额度与隐私验收
 
 ### 设置页置顶：本地安全声明

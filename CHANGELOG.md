@@ -1,5 +1,12 @@
 # 更新记录
 
+## 未发布（Unreleased）
+
+- 新增 **Codex 原生请求级性能遥测（TTFT / TPS）**，无需依赖 OpenCodex 代理且不修改 `~/.codex/config.toml`（同时与既有 OpenCodex 去重关联 100% 兼容）：
+  - 优先解析 Codex 0.180.0+ 在工具执行前落盘的 `token_usage_record`，自动去重随后同总量的 `token_count`，彻底剔除工具执行耗时并按含 Reasoning 的 `genStart` 同口径计算 TPS；支持大体积 `response_item` 低内存（≤1.5 KiB）边界元数据提取。
+  - 新增 100% 零写入只读增量读取器 `CodexLogs`（按主键游标增量读 `~/.codex/logs_2.sqlite`，四路 WAL 安全策略确保不在 `~/.codex/` 新建 `-wal`/`-shm`，不落盘日志正文/路径，不加入 FSEvents 监听），将本机请求（WebSocket / HTTP 通用）TTFT 与总耗时校准至毫秒级。
+  - 远程机器同步（如 WSL）与独立 UUID 响应的自定义 Responses API 提供商自动走纯 rollout 兜底（基于 `create_time` 与 `item_completed.started_at_ms`），零 schema 迁移（保持 `user_version == 3`）并支持归档移动与强制重扫精确原地升级不重复计数。
+
 ## 1.4.0
 
 - 新增 **Claude Code 100% 本地只读支持**（macOS 主窗口、弹窗、桌面小组件与 Web 面板）：增量扫描 `~/.claude/projects/**/*.jsonl` 统计 Token 与缓存命中，只读解析本地 `~/.claude.json` 与 CC Switch 缓存额度，不读取 Keychain 凭据、不发起 Anthropic 外网请求，并与 OpenCodex 重叠来源去重。
