@@ -1411,8 +1411,9 @@ public actor Store {
           }
           var pending: [String: TimingEntry] = [:]
           var paired = 0
-          // Requests with identical usage can arrive within two seconds of one another.
-          var claimed = Set(hints.keys).union(hints.values.compactMap(\.legacyID))
+          // Claim all events parsed in this batch (including token_count-only legacy lines)
+          // so fallback matching never merges two distinct requests from the same scan.
+          var claimed = Set(events.map(\.id)).union(hints.values.compactMap(\.legacyID))
           try db.transaction {
             for (request, legacy) in aliases {
               if try pairLegacy(request, legacy: legacy) != nil { paired += 1 }

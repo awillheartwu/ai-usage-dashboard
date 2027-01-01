@@ -263,6 +263,16 @@ final class CodexNativeTelemetryTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: wal.path))
     XCTAssertFalse(FileManager.default.fileExists(atPath: shm))
 
+    // Orphan -shm without -wal must still use immutable mode and never create -wal.
+    let staleShm = Data([0, 1, 2, 3])
+    try staleShm.write(to: URL(fileURLWithPath: shm))
+    var shmCursor = CodexLogsCursor()
+    XCTAssertTrue(CodexLogs.read(logs, cursor: &shmCursor, since: 0).isEmpty)
+    XCTAssertEqual(shmCursor.lastLogID, 1)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: wal.path))
+    XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: shm)), staleShm)
+    try FileManager.default.removeItem(atPath: shm)
+
     // Capture a committed WAL before the last writer closes and checkpoints it.
     XCTAssertEqual(sqlite3_exec(db, output, nil, nil, nil), SQLITE_OK)
     let frames = try Data(contentsOf: URL(fileURLWithPath: writer.path + "-wal"))

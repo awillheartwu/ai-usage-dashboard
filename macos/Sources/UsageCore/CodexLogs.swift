@@ -57,11 +57,13 @@ enum CodexLogs {
       let file = try FileHandle(forReadingFrom: url)
       defer { try? file.close() }
       guard let header = try file.read(upToCount: 100), header.count == 100 else { return [:] }
-      if (header[18] == 2 || header[19] == 2), !fm.fileExists(atPath: name + "-shm") {
-        if !fm.fileExists(atPath: name + "-wal") {
+      if (header[18] == 2 || header[19] == 2) {
+        let hasWal = fm.fileExists(atPath: name + "-wal")
+        let hasShm = fm.fileExists(atPath: name + "-shm")
+        if !hasWal {
           name = url.absoluteString + "?mode=ro&immutable=1"
           flags |= SQLITE_OPEN_URI
-        } else {
+        } else if !hasShm {
           // SQLite may create shared memory even for a read-only connection.
           // Recover an orphan WAL only inside a private disposable directory.
           func stamp() throws -> String {
