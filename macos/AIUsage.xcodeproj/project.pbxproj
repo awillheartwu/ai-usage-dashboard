@@ -475,6 +475,7 @@
 				<string>000000000000000000000049</string>
 				<string>00000000000000000000004B</string>
 				<string>00000000000000000000004D</string>
+				<string>00000000000000000000004F</string>
 			</array>
 			<key>isa</key>
 			<string>PBXSourcesBuildPhase</string>
@@ -699,6 +700,7 @@
 				<string>000000000000000000000048</string>
 				<string>00000000000000000000004A</string>
 				<string>00000000000000000000004C</string>
+				<string>00000000000000000000004E</string>
 				<string>000000000000000000000032</string>
 			</array>
 			<key>isa</key>
@@ -989,6 +991,24 @@
 		<dict>
 			<key>fileRef</key>
 			<string>00000000000000000000004C</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>00000000000000000000004E</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Sources/UsageCore/CodexLogs.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>00000000000000000000004F</key>
+		<dict>
+			<key>fileRef</key>
+			<string>00000000000000000000004E</string>
 			<key>isa</key>
 			<string>PBXBuildFile</string>
 		</dict>
