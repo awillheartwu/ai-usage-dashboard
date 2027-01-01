@@ -119,6 +119,25 @@ private func analyticsFixture() -> (
 
   let empty = Price(model: "", input: 1, read: 0.1, output: 2)
   #expect(!empty.matches(model: "gpt-5"))
+
+  // Provider-prefixed models (e.g. "deepseek/deepseek-flash") automatically match canonical price entries.
+  let dsFlash = Price(model: "deepseek-flash", input: 0.30, read: 0.006, output: 1.20)
+  #expect(dsFlash.matches(model: "deepseek/deepseek-flash"))
+  #expect(dsFlash.matches(model: "DeepSeek/DeepSeek-Flash-2026"))
+  #expect(!dsFlash.matches(model: "deepseek/deepseek-chat"))
+
+  let ev = Event(
+    id: "ds-prefixed", time: Date(timeIntervalSince1970: 1_700_000_000),
+    provider: "DeepSeek", model: "deepseek/deepseek-flash", session: "s1",
+    input: 1_000_000, cached: 0, output: 1_000_000, source: "codex", cost: nil)
+  let summary = Summary([ev], prices: [Price(model: "deepseek", input: 99, read: 99, output: 99), dsFlash])
+  #expect(summary.unpriced == 0)
+  #expect(abs((summary.costs["USD"] ?? -1) - 1.50) < 1e-9)
+
+  // Explicit prefixed override still beats canonical tail price.
+  let explicit = Price(model: "deepseek/deepseek-flash", input: 2.0, read: 0, output: 3.0)
+  let explicitSummary = Summary([ev], prices: [dsFlash, explicit])
+  #expect(abs((explicitSummary.costs["USD"] ?? -1) - 5.0) < 1e-9)
 }
 
 @Test func analyticsSnapshotAggregatesSummaryModelsProvidersAndAccounts() {

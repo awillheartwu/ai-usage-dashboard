@@ -162,7 +162,7 @@ struct CodexQuotaCard: View {
 
                 QuotaProgressBar(
                   remaining: b.remaining, brand: .codex, threshold: d.prefs.threshold,
-                  height: compactMode ? 6.5 : 7,
+                  height: compactMode ? 6 : 7,
                   timeMarkerFraction: elapsedTimeRatio(for: b, now: d.now))
 
                 HStack(spacing: 6) {
@@ -306,7 +306,7 @@ struct ClaudeQuotaCard: View {
 
                 QuotaProgressBar(
                   remaining: b.remaining, brand: .claude, threshold: d.prefs.threshold,
-                  height: compactMode ? 6.5 : 7,
+                  height: compactMode ? 6 : 7,
                   timeMarkerFraction: elapsedTimeRatio(for: b, now: d.now))
 
                 HStack(spacing: 6) {
@@ -612,7 +612,7 @@ struct AntigravityQuotaCard: View {
           .foregroundStyle(isLow ? AppTheme.amberText : AppTheme.textPrimary)
       }
       QuotaProgressBar(
-        remaining: b.remaining, brand: brand, threshold: d.prefs.threshold, height: 6.5,
+        remaining: b.remaining, brand: brand, threshold: d.prefs.threshold, height: compactMode ? 6 : 7,
         timeMarkerFraction: elapsedTimeRatio(for: b, now: d.now))
       Text(
         b.remaining >= 99.5 && b.reset == nil
@@ -710,7 +710,7 @@ struct GeminiWebQuotaCard: View {
                           .foregroundStyle(isLow ? AppTheme.amberText : AppTheme.textPrimary)
                       }
                       QuotaProgressBar(
-                        remaining: b.remaining, brand: .gemini, threshold: d.prefs.threshold, height: 6.5,
+                        remaining: b.remaining, brand: .gemini, threshold: d.prefs.threshold, height: compactMode ? 6 : 7,
                         timeMarkerFraction: elapsedTimeRatio(for: b, now: d.now))
                       Text(b.reset != nil ? "\(countdown(b.reset, now: d.now)) 后重置" : "周期内可用")
                         .font(.system(size: scaled(11.5, factor: uiScale)).monospacedDigit())
@@ -1309,6 +1309,14 @@ struct QuotaOverviewGrid: View {
         }
         Spacer()
         HStack(spacing: 8) {
+          Button {
+            d.section = .timeline
+          } label: {
+            Label("额度窗口", systemImage: "calendar.day.timeline.left")
+              .font(.system(size: scaled(12.5, factor: uiScale), weight: .medium))
+          }
+          .buttonStyle(.bordered)
+
           Button {
             d.section = .forecast
           } label: {

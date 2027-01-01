@@ -473,6 +473,8 @@
 				<string>000000000000000000000045</string>
 				<string>000000000000000000000047</string>
 				<string>000000000000000000000049</string>
+				<string>00000000000000000000004B</string>
+				<string>00000000000000000000004D</string>
 			</array>
 			<key>isa</key>
 			<string>PBXSourcesBuildPhase</string>
@@ -695,6 +697,8 @@
 				<string>000000000000000000000044</string>
 				<string>000000000000000000000046</string>
 				<string>000000000000000000000048</string>
+				<string>00000000000000000000004A</string>
+				<string>00000000000000000000004C</string>
 				<string>000000000000000000000032</string>
 			</array>
 			<key>isa</key>
@@ -949,6 +953,42 @@
 		<dict>
 			<key>fileRef</key>
 			<string>000000000000000000000048</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>00000000000000000000004A</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Sources/UsageCore/QuotaWindowTimeline.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>00000000000000000000004B</key>
+		<dict>
+			<key>fileRef</key>
+			<string>00000000000000000000004A</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>00000000000000000000004C</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Sources/AIUsage/QuotaWindowView.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>00000000000000000000004D</key>
+		<dict>
+			<key>fileRef</key>
+			<string>00000000000000000000004C</string>
 			<key>isa</key>
 			<string>PBXBuildFile</string>
 		</dict>

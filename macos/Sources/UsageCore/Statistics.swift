@@ -41,14 +41,26 @@ public struct Price: Codable, Sendable, Identifiable, Equatable {
     isBuiltin = try c.decodeIfPresent(Bool.self, forKey: .isBuiltin) ?? false
   }
 
+  private static func matchesCandidate(_ lhs: String, candidate rhs: String) -> Bool {
+    lhs == rhs || rhs.hasPrefix(lhs + "-") || rhs.hasPrefix(lhs + ".") || rhs.hasPrefix(lhs + "/")
+  }
+
+  static func strippedProviderTail(_ lower: String) -> String? {
+    guard let slash = lower.lastIndex(of: "/") else { return nil }
+    let prefix = lower[..<slash]
+    let tail = lower[lower.index(after: slash)...]
+    guard !prefix.isEmpty, !tail.isEmpty else { return nil }
+    return String(tail)
+  }
+
   public func matches(model name: String) -> Bool {
     if model == name { return true }
     let lhs = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let rhs = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     guard !lhs.isEmpty else { return false }
-    if lhs == rhs { return true }
-    if rhs.hasPrefix(lhs + "-") || rhs.hasPrefix(lhs + ".") || rhs.hasPrefix(lhs + "/") {
-      return true
+    if Self.matchesCandidate(lhs, candidate: rhs) { return true }
+    if !lhs.contains("/"), let tail = Self.strippedProviderTail(rhs) {
+      return Self.matchesCandidate(lhs, candidate: tail)
     }
     return false
   }
@@ -307,8 +319,10 @@ public struct PriceIndex: Sendable {
 
   private struct ResolvedBucket: Sendable {
     let exact: [Price]
+    let tailExact: [Price]
     let matched: [Price]
     let alwaysExact: Price?
+    let alwaysTailExact: Price?
     let alwaysMatched: Price?
   }
 
@@ -343,13 +357,22 @@ public struct PriceIndex: Sendable {
     if let hit = cache[model] { return hit }
     let exact = exactByRaw[model] ?? []
     let rhs = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let tail = Price.strippedProviderTail(rhs)
+    let tailExact: [Price] = tail.flatMap { exactByLower[$0] } ?? []
     var matched = [Price]()
     if !rhs.isEmpty {
-      // Preserve exactRates descending-date order across lower-exact and prefix matches.
+      // Preserve exactRates descending-date order across lower-exact and prefix matches,
+      // including provider-prefixed names such as "deepseek/deepseek-flash" -> "deepseek-flash".
       for entry in prefixes {
-        if entry.lower == rhs || rhs.hasPrefix(entry.dash) || rhs.hasPrefix(entry.dot)
+        let directMatch =
+          entry.lower == rhs || rhs.hasPrefix(entry.dash) || rhs.hasPrefix(entry.dot)
           || rhs.hasPrefix(entry.slash)
-        {
+        let tailMatch: Bool = {
+          guard !directMatch, !entry.lower.contains("/"), let tail else { return false }
+          return entry.lower == tail || tail.hasPrefix(entry.dash) || tail.hasPrefix(entry.dot)
+            || tail.hasPrefix(entry.slash)
+        }()
+        if directMatch || tailMatch {
           matched.append(entry.price)
         }
       }
@@ -357,10 +380,14 @@ public struct PriceIndex: Sendable {
     let epoch = Date(timeIntervalSince1970: 0)
     let alwaysExact: Price? =
       exact.first.flatMap { $0.date <= epoch ? $0 : nil }
+    let alwaysTailExact: Price? =
+      alwaysExact == nil ? tailExact.first.flatMap { $0.date <= epoch ? $0 : nil } : nil
     let alwaysMatched: Price? =
-      alwaysExact == nil ? matched.first.flatMap { $0.date <= epoch ? $0 : nil } : nil
+      (alwaysExact == nil && alwaysTailExact == nil)
+      ? matched.first.flatMap { $0.date <= epoch ? $0 : nil } : nil
     let resolved = ResolvedBucket(
-      exact: exact, matched: matched, alwaysExact: alwaysExact, alwaysMatched: alwaysMatched)
+      exact: exact, tailExact: tailExact, matched: matched,
+      alwaysExact: alwaysExact, alwaysTailExact: alwaysTailExact, alwaysMatched: alwaysMatched)
     cache[model] = resolved
     return resolved
   }
@@ -369,6 +396,10 @@ public struct PriceIndex: Sendable {
     let b = bucket(for: model)
     if let p = b.alwaysExact, p.date <= time { return p }
     if !b.exact.isEmpty, let p = b.exact.first(where: { $0.date <= time }) {
+      return p
+    }
+    if let p = b.alwaysTailExact, p.date <= time { return p }
+    if !b.tailExact.isEmpty, let p = b.tailExact.first(where: { $0.date <= time }) {
       return p
     }
     if let p = b.alwaysMatched, p.date <= time { return p }

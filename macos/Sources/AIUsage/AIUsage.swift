@@ -330,14 +330,28 @@ enum Audit {
       section: SectionID?, filename: String, appearance: String, width: CGFloat, height: CGFloat,
       uiScale: UIScale = .standard, includeDeepSeek: Bool = true,
       displayCurrency: DisplayCurrency = .usd, popoverTab: Popover.PopoverTab = .quota,
-      popoverShowAllAgy: Bool = false, providerFilter: String = ""
+      popoverShowAllAgy: Bool = false, providerFilter: String = "",
+      timelineScale: QuotaWindowScale = .weekly
     ) async {
       let isolated = makeIsolatedDashboard(
         section: section, appearance: appearance, uiScale: uiScale,
         includeDeepSeek: includeDeepSeek, displayCurrency: displayCurrency,
         popoverShowAllAgy: popoverShowAllAgy, providerFilter: providerFilter)
-      let root: AnyView =
-        section == nil ? AnyView(Popover(tab: .constant(popoverTab))) : AnyView(MainView())
+      let root: AnyView = {
+        if section == nil {
+          return AnyView(Popover(tab: .constant(popoverTab)))
+        }
+        if section == .timeline && timelineScale != .weekly {
+          return AnyView(
+            ScrollView {
+              QuotaWindowWorkspace(initialScale: timelineScale)
+                .padding(20)
+            }
+            .background(AppTheme.windowBackground)
+          )
+        }
+        return AnyView(MainView())
+      }()
       let view = NSHostingView(rootView: root.environment(isolated))
       let size = NSSize(width: width, height: height)
       let w = NSWindow(
@@ -390,6 +404,9 @@ enum Audit {
       section: nil, filename: "popover", appearance: "dark", width: 404, height: 572,
       uiScale: .standard, popoverTab: .quota)
     await capture(
+      section: nil, filename: "popover-window", appearance: "dark", width: 404, height: 572,
+      uiScale: .standard, popoverTab: .window)
+    await capture(
       section: nil, filename: "popover-usage", appearance: "dark", width: 404, height: 552,
       uiScale: .standard, popoverTab: .today)
     await capture(
@@ -416,6 +433,12 @@ enum Audit {
     await capture(
       section: .home, filename: "总览-light", appearance: "light", width: 1280, height: 840,
       uiScale: .standard, includeDeepSeek: false)
+    await capture(
+      section: .timeline, filename: "额度窗口-light", appearance: "light", width: 1280, height: 840,
+      uiScale: .standard)
+    await capture(
+      section: .timeline, filename: "额度窗口-5h", appearance: "dark", width: 1280, height: 840,
+      uiScale: .standard, timelineScale: .fiveHour)
     await capture(
       section: .settings, filename: "设置-full", appearance: "dark", width: 1280, height: 2200,
       uiScale: .standard)

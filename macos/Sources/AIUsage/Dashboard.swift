@@ -74,6 +74,10 @@ struct Preferences: Codable {
   var showAllPricingModels: Bool = false
   var remoteHosts: [RemoteHostConfig] = []
   var hiddenProviders: Set<String> = []
+  var hiddenTimelineRowIds: Set<String> = []
+  var hideTimelineAgyClaudePool: Bool = false
+  var timelineWeeklySpan: QuotaWindowSpan = .twoWeeks
+  var timelineFiveHourSpan: QuotaWindowSpan = .threeDays
 
   enum CodingKeys: String, CodingKey {
     case sources, selected, window, menuMode, used, alerts, threshold, slots, folders, managers,
@@ -83,7 +87,8 @@ struct Preferences: Codable {
       enableThirdPartyFallback, autoSupplementHistory, displayCurrency, manualUsdToCnyRate,
       autoSyncPricingAndFX, retentionDays, popoverShowAllAgyAccounts, codexIntervalMinutes,
       claudeIntervalMinutes, agyIntervalMinutes, deepseekIntervalMinutes, geminiWebIntervalMinutes,
-      showAllPricingModels, remoteHosts, hiddenProviders
+      showAllPricingModels, remoteHosts, hiddenProviders, hiddenTimelineRowIds,
+      hideTimelineAgyClaudePool, timelineWeeklySpan, timelineFiveHourSpan
   }
 
   init() {}
@@ -151,11 +156,23 @@ struct Preferences: Codable {
       try c.decodeIfPresent(Bool.self, forKey: .showAllPricingModels) ?? false
     remoteHosts = try c.decodeIfPresent([RemoteHostConfig].self, forKey: .remoteHosts) ?? []
     hiddenProviders = try c.decodeIfPresent(Set<String>.self, forKey: .hiddenProviders) ?? []
+    hiddenTimelineRowIds =
+      try c.decodeIfPresent(Set<String>.self, forKey: .hiddenTimelineRowIds) ?? []
+    hideTimelineAgyClaudePool =
+      try c.decodeIfPresent(Bool.self, forKey: .hideTimelineAgyClaudePool) ?? false
+    let decodedWeeklySpan = try c.decodeIfPresent(QuotaWindowSpan.self, forKey: .timelineWeeklySpan)
+    timelineWeeklySpan =
+      (decodedWeeklySpan?.scale == .weekly ? decodedWeeklySpan : nil) ?? .twoWeeks
+    let decodedFiveHourSpan = try c.decodeIfPresent(
+      QuotaWindowSpan.self, forKey: .timelineFiveHourSpan)
+    timelineFiveHourSpan =
+      (decodedFiveHourSpan?.scale == .fiveHour ? decodedFiveHourSpan : nil) ?? .threeDays
   }
 }
 enum SectionID: String, CaseIterable, Identifiable {
   case home = "总览"
   case quota = "额度"
+  case timeline = "额度窗口"
   case forecast = "额度预测"
   case analysis = "用量分析"
   case requests = "请求记录"
@@ -167,6 +184,7 @@ enum SectionID: String, CaseIterable, Identifiable {
     switch self {
     case .home: "square.grid.2x2"
     case .quota: "gauge.with.dots.needle.67percent"
+    case .timeline: "calendar.day.timeline.left"
     case .forecast: "chart.line.downtrend.xyaxis"
     case .analysis: "chart.bar.xaxis"
     case .requests: "list.bullet.rectangle"
@@ -493,6 +511,80 @@ enum SectionID: String, CaseIterable, Identifiable {
       prefs.hiddenProviders.remove(normalized)
     } else {
       prefs.hiddenProviders.insert(normalized)
+    }
+  }
+
+  func isTimelineRowHidden(_ row: QuotaWindowRow) -> Bool {
+    prefs.hiddenTimelineRowIds.contains(row.id)
+      || (prefs.hideTimelineAgyClaudePool && row.isAgyClaudePool)
+  }
+
+  func setTimelineRowVisible(
+    _ row: QuotaWindowRow, visible: Bool, allRows: [QuotaWindowRow]
+  ) {
+    if visible {
+      if prefs.hideTimelineAgyClaudePool && row.isAgyClaudePool {
+        // Expand batch hide to individual IDs so unmasking a single pool doesn't show all others.
+        var updated = prefs.hiddenTimelineRowIds
+        for other in allRows where other.isAgyClaudePool && other.id != row.id {
+          updated.insert(other.id)
+        }
+        updated.remove(row.id)
+        prefs.hideTimelineAgyClaudePool = false
+        prefs.hiddenTimelineRowIds = updated
+      } else {
+        prefs.hiddenTimelineRowIds.remove(row.id)
+      }
+    } else {
+      prefs.hiddenTimelineRowIds.insert(row.id)
+    }
+  }
+
+  func resetTimelineRowFilters() {
+    prefs.hideTimelineAgyClaudePool = false
+    prefs.hiddenTimelineRowIds.removeAll()
+  }
+
+  /// Navigates from a Quota Window Gantt row to the matching filtered Requests view
+  /// (or Forecast for web-only providers without local CLI request logs).
+  func openTimelineRowTarget(_ row: QuotaWindowRow) {
+    switch row.providerKey {
+    case "codex":
+      provider = "Codex"
+      account = ""
+      model = ""
+      section = .requests
+      applyFilters()
+    case "claude":
+      provider = "Claude Code"
+      account = ""
+      model = ""
+      section = .requests
+      applyFilters()
+    case "agy":
+      provider = "Antigravity"
+      let rawLabel: String = {
+        if let q = quotas.first(where: { $0.id == row.quotaId }),
+          let label = q.accountLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !label.isEmpty
+        {
+          return label
+        }
+        if row.title.hasPrefix("Antigravity · ") {
+          return String(row.title.dropFirst("Antigravity · ".count))
+        }
+        return ""
+      }()
+      if !rawLabel.isEmpty && (availableAccounts.isEmpty || availableAccounts.contains(rawLabel)) {
+        account = rawLabel
+      } else {
+        account = ""
+      }
+      model = ""
+      section = .requests
+      applyFilters()
+    default:
+      section = .forecast
     }
   }
 

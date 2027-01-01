@@ -326,13 +326,15 @@ struct Popover: View {
 
   enum PopoverTab: Int, CaseIterable, Identifiable {
     case quota = 0
-    case today = 1
-    case perf = 2
+    case window = 1
+    case today = 2
+    case perf = 3
 
     var id: Self { self }
     var title: String {
       switch self {
       case .quota: "额度"
+      case .window: "窗口"
       case .today: "今日用量"
       case .perf: "性能"
       }
@@ -371,6 +373,7 @@ struct Popover: View {
       }
       switch tab {
       case .quota: return isLarge ? 780 : 680
+      case .window: return isLarge ? 780 : 680
       case .today: return isLarge ? 740 : 650
       case .perf: return isLarge ? 700 : 610
       }
@@ -420,7 +423,7 @@ struct Popover: View {
 
       Rectangle().fill(AppTheme.borderSoft).frame(height: 1)
 
-      // 2. Flat 3-Segment Navigation
+      // 2. Flat 4-Segment Navigation
       HStack(spacing: 2) {
         ForEach(PopoverTab.allCases) { item in
           let active = tab == item
@@ -430,6 +433,7 @@ struct Popover: View {
             Text(item.title)
               .font(.system(size: scaled(12, factor: uiScale), weight: active ? .semibold : .medium))
               .foregroundStyle(active ? AppTheme.textPrimary : AppTheme.textSecondary)
+              .lineLimit(1)
               .frame(maxWidth: .infinity)
               .padding(.vertical, 5)
               .background(
@@ -455,6 +459,8 @@ struct Popover: View {
           switch tab {
           case .quota:
             popoverQuotaSection
+          case .window:
+            PopoverQuotaWindowSection(openTimeline: { openMain(.timeline) })
           case .today:
             popoverTodaySection
           case .perf:
@@ -686,20 +692,14 @@ struct Popover: View {
     let ordered = selectedAcc.map { orderedBuckets($0.buckets) } ?? []
     let burnBucket = ordered.first { burnRateText($0, now: d.now) != nil }
 
+    let claudeAliasChars = accounts.enumerated().reduce(0) {
+      $0 + popoverClaudeName($1.element, index: $1.offset).count
+    }
+    let useDedicatedClaudeSwitcher = accounts.count > 3 || claudeAliasChars > 10
+
     return VStack(alignment: .leading, spacing: 5.5) {
       if accounts.count > 1 {
-        ViewThatFits(in: .horizontal) {
-          HStack(spacing: 6) {
-            claudeHeaderIdentity(plan: plan, sourceTag: sourceTag)
-            Spacer(minLength: 6)
-            if let burnBucket {
-              burnRateMicroBadge(for: burnBucket, brand: .claude)
-            }
-            claudeAccountSwitcherTrack(accounts: accounts, selectedAcc: selectedAcc, fillWidth: false)
-              .fixedSize(horizontal: true, vertical: false)
-            claudeHeaderTrailing(selectedAcc: selectedAcc, isLoading: isLoading)
-          }
-
+        if useDedicatedClaudeSwitcher {
           VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
               claudeHeaderIdentity(plan: plan, sourceTag: sourceTag)
@@ -715,6 +715,14 @@ struct Popover: View {
                 claudeAccountSwitcherTrack(accounts: accounts, selectedAcc: selectedAcc, fillWidth: false)
               }
             }
+          }
+        } else {
+          HStack(spacing: 5) {
+            claudeHeaderIdentity(plan: plan, sourceTag: sourceTag)
+            Spacer(minLength: 4)
+            claudeAccountSwitcherTrack(accounts: accounts, selectedAcc: selectedAcc, fillWidth: false)
+              .fixedSize(horizontal: true, vertical: false)
+            claudeHeaderTrailing(selectedAcc: selectedAcc, isLoading: isLoading)
           }
         }
       } else {
@@ -805,7 +813,7 @@ struct Popover: View {
             .foregroundStyle(active ? AppTheme.textPrimary : AppTheme.textSecondary)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 7)
+            .padding(.horizontal, fillWidth ? 7 : 5.5)
             .padding(.vertical, 2.5)
             .frame(maxWidth: fillWidth ? .infinity : nil)
             .background(
@@ -837,21 +845,16 @@ struct Popover: View {
     let showAll = d.prefs.popoverShowAllAgyAccounts && accounts.count > 1
     let selectedBuckets = selectedAcc.map { orderedAgyBuckets($0.buckets) } ?? []
     let selectedBurnBucket = selectedBuckets.first { burnRateText($0, now: d.now) != nil }
+    let agyAliasChars = accounts.enumerated().reduce(0) {
+      $0 + popoverAgyName($1.element, index: $1.offset).count
+    }
+    // Keep inline compact switcher stable for <= 3 accounts so switching never jumps layout;
+    // expand to a full-width switcher row once there are > 3 accounts (or extra-long labels).
+    let useDedicatedSwitcherRow = accounts.count > 3 || agyAliasChars > 12
 
     return VStack(alignment: .leading, spacing: 5.5) {
       if !showAll && accounts.count > 1 {
-        ViewThatFits(in: .horizontal) {
-          HStack(spacing: 6) {
-            agyHeaderIdentity(showAll: false, accountsCount: accounts.count, selectedAcc: selectedAcc)
-            Spacer(minLength: 6)
-            if let selectedBurnBucket {
-              burnRateMicroBadge(for: selectedBurnBucket, brand: .agy)
-            }
-            agyAccountSwitcherTrack(accounts: accounts, selectedAcc: selectedAcc, fillWidth: false)
-              .fixedSize(horizontal: true, vertical: false)
-            agyHeaderTrailing(showAll: false, selectedAcc: selectedAcc, isLoading: isLoading)
-          }
-
+        if useDedicatedSwitcherRow {
           VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
               agyHeaderIdentity(showAll: false, accountsCount: accounts.count, selectedAcc: selectedAcc)
@@ -868,6 +871,14 @@ struct Popover: View {
                 agyAccountSwitcherTrack(accounts: accounts, selectedAcc: selectedAcc, fillWidth: false)
               }
             }
+          }
+        } else {
+          HStack(spacing: 5) {
+            agyHeaderIdentity(showAll: false, accountsCount: accounts.count, selectedAcc: selectedAcc)
+            Spacer(minLength: 4)
+            agyAccountSwitcherTrack(accounts: accounts, selectedAcc: selectedAcc, fillWidth: false)
+              .fixedSize(horizontal: true, vertical: false)
+            agyHeaderTrailing(showAll: false, selectedAcc: selectedAcc, isLoading: isLoading)
           }
         }
       } else {
@@ -1186,7 +1197,7 @@ struct Popover: View {
             .foregroundStyle(active ? AppTheme.textPrimary : AppTheme.textSecondary)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 7)
+            .padding(.horizontal, fillWidth ? 7 : 5.5)
             .padding(.vertical, 2.5)
             .frame(maxWidth: fillWidth ? .infinity : nil)
             .background(
@@ -1227,7 +1238,7 @@ struct Popover: View {
         remaining: b.remaining,
         brand: brand,
         threshold: d.prefs.threshold,
-        height: 5.5,
+        height: 6,
         timeMarkerFraction: marker
       )
 
@@ -1266,7 +1277,7 @@ struct Popover: View {
         remaining: b.remaining,
         brand: brand,
         threshold: d.prefs.threshold,
-        height: 5,
+        height: 6,
         timeMarkerFraction: marker
       )
 
@@ -1381,7 +1392,7 @@ struct Popover: View {
               }
               .frame(width: scaled(88, factor: uiScale), alignment: .leading)
 
-              QuotaProgressBar(remaining: share, brand: brand, threshold: -1, height: 5.5)
+              QuotaProgressBar(remaining: share, brand: brand, threshold: -1, height: 6)
 
               Text("\(compact(ps.input)) · \(Int(share.rounded()))%")
                 .font(.system(size: scaled(11, factor: uiScale), design: .monospaced))

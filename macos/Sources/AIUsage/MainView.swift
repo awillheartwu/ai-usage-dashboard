@@ -29,7 +29,7 @@ struct MainView: View {
     NavigationSplitView {
       List(selection: $state.section) {
         Section {
-          ForEach([SectionID.home, .quota, .forecast, .analysis, .requests, .speed]) { item in
+          ForEach([SectionID.home, .quota, .timeline, .forecast, .analysis, .requests, .speed]) { item in
             Label(item.rawValue, systemImage: item.icon)
               .font(.system(size: scaled(13, factor: uiScale), weight: .medium))
               .foregroundStyle(AppTheme.textPrimary)
@@ -85,6 +85,12 @@ struct MainView: View {
         case .quota:
           ScrollView {
             QuotaOverviewGrid()
+              .padding(20)
+          }
+          .background(AppTheme.windowBackground)
+        case .timeline:
+          ScrollView {
+            QuotaWindowWorkspace()
               .padding(20)
           }
           .background(AppTheme.windowBackground)
@@ -1074,7 +1080,7 @@ private struct AnalysisWorkspace: View {
                       }
                       .font(.system(size: scaled(12.5, factor: uiScale)).monospacedDigit())
                     }
-                    QuotaProgressBar(remaining: share, brand: brand, threshold: -1, height: 6.5)
+                    QuotaProgressBar(remaining: share, brand: brand, threshold: -1, height: 6)
                   }
                   .padding(.vertical, 2)
                 }

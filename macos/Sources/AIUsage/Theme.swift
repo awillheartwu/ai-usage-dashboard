@@ -735,28 +735,34 @@ struct QuotaProgressBar: View {
   }
 
   var body: some View {
-    let h = scaled(height, factor: uiScale)
+    let h = (scaled(height, factor: uiScale) * 2).rounded() / 2
     GeometryReader { proxy in
       ZStack(alignment: .leading) {
-        Capsule().fill(AppTheme.progressTrack)
+        Capsule()
+          .fill(AppTheme.progressTrack)
+          .frame(height: h)
         Capsule()
           .fill(fillStyle)
-          .frame(width: max(clamped > 0 ? h : 0, proxy.size.width * (clamped / 100.0)))
-
+          .frame(
+            width: max(clamped > 0 ? h : 0, proxy.size.width * (clamped / 100.0)),
+            height: h
+          )
+      }
+      .frame(width: proxy.size.width, height: h, alignment: .leading)
+      .overlay(alignment: .leading) {
         if let marker = timeMarkerFraction {
           let clampedMarker = min(0.97, max(0.03, marker))
           let xPos = proxy.size.width * clampedMarker
           RoundedRectangle(cornerRadius: 0.75)
-            .fill(colorScheme == .dark ? Color.white.opacity(0.88) : Color(red: 0.10, green: 0.13, blue: 0.20).opacity(0.75))
+            .fill(colorScheme == .dark ? Color.white.opacity(0.90) : Color(red: 0.10, green: 0.13, blue: 0.20).opacity(0.78))
             .frame(width: 1.5, height: h + 3)
             .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.45 : 0.18), radius: 0.8)
             .offset(x: xPos - 0.75)
         }
       }
-      .frame(height: h)
       .frame(maxHeight: .infinity, alignment: .center)
     }
-    .frame(height: timeMarkerFraction != nil ? h + 3 : h)
+    .frame(height: h)
   }
 }
 
