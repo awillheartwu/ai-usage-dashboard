@@ -286,4 +286,24 @@ final class CodexNativeTelemetryTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: wal), frames)
     XCTAssertFalse(FileManager.default.fileExists(atPath: shm))
   }
+
+  func testCustomProviderUUIDResponsesFallBackToItemCompletedStartedAt() throws {
+    let lines = [
+      #"{"timestamp":"2026-04-01T10:00:00.000Z","type":"session_meta","payload":{"id":"ds-uuid","model_provider":"deepseek","model":"deepseek-v4-flash"}}"#,
+      #"{"timestamp":"2026-04-01T10:00:00.100Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"msg_u1"},"started_at_ms":1775037600100,"completed_at_ms":1775037600100}}"#,
+      #"{"timestamp":"2026-04-01T10:00:01.300Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"Reasoning","id":"bf6dc032-7a00-4832-bafe-211567c6e573"},"started_at_ms":1775037601100,"completed_at_ms":1775037601300}}"#,
+      #"{"timestamp":"2026-04-01T10:00:01.340Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"4485b251-ec8c-4687-a216-86acb5f2dbd2"},"started_at_ms":1775037601305,"completed_at_ms":1775037601340}}"#,
+      #"{"timestamp":"2026-04-01T10:00:01.350Z","type":"token_usage_record","payload":{"response_id":"9361cc3d-0935-4f53-93e1-c9766b13925b","model":"deepseek-v4-flash","usage":{"input_tokens":1000,"output_tokens":16,"reasoning_output_tokens":13,"total_tokens":1016},"thread_token_usage":{"input_tokens":1000,"output_tokens":16,"total_tokens":1016}}}"#,
+    ].joined(separator: "\n") + "\n"
+    let file = home.appendingPathComponent(".codex/sessions/2026/04/01/rollout-ds.jsonl")
+    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data(lines.utf8).write(to: file)
+
+    var cursor = Cursor()
+    let events = try Codex.read(file, cursor: &cursor)
+    XCTAssertEqual(events.count, 1)
+    XCTAssertEqual(events[0].provider, "DeepSeek")
+    XCTAssertEqual(events[0].duration, 1250)
+    XCTAssertEqual(events[0].first, 1000)
+  }
 }

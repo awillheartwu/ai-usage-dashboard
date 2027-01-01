@@ -173,6 +173,7 @@ enum Codex {
     // Optional fields synthesize decodeIfPresent for existing v1 cursors.
     var lastBoundaryMs: Int64?
     var pendingOutputs: [String: Int64]?
+    var pendingUnkeyedOutputMs: Int64?
     var lastRecordEventID: String?
     var lastRecordTotal: TokenUsage?
     var lastRecordLast: TokenUsage?
@@ -289,11 +290,13 @@ enum Codex {
           switch payload["type"] as? String {
           case "task_started":
             state.pendingOutputs = nil
+            state.pendingUnkeyedOutputMs = nil
             state.lastBoundaryMs = Codex.int64Value(payload["started_at_ms"]) ?? millis(entry["timestamp"])
           case "item_completed":
             guard let item = payload["item"] as? [String: Any] else { return }
             switch item["type"] as? String {
             case "UserMessage":
+              state.pendingUnkeyedOutputMs = nil
               state.lastBoundaryMs = Codex.int64Value(payload["completed_at_ms"] ?? item["completed_at_ms"])
                 ?? millis(entry["timestamp"])
             case "Reasoning", "AgentMessage":
@@ -321,7 +324,11 @@ enum Codex {
     }
 
     private mutating func output(_ id: String?, at ms: Int64?) {
-      guard let stem = CodexTimingHint.stem(id), let ms else { return }
+      guard let ms else { return }
+      if let boundary = state.lastBoundaryMs, ms >= boundary {
+        state.pendingUnkeyedOutputMs = min(state.pendingUnkeyedOutputMs ?? ms, ms)
+      }
+      guard let stem = CodexTimingHint.stem(id) else { return }
       var outputs = state.pendingOutputs ?? [:]
       if outputs.count >= 64, outputs[stem] == nil {
         outputs = Dictionary(
@@ -335,6 +342,7 @@ enum Codex {
       guard let type else { return }
       if type.hasSuffix("_tool_call_output") || type == "function_call_output"
         || role == "user" || role == "developer" {
+        state.pendingUnkeyedOutputMs = nil
         state.lastBoundaryMs = millis(created) ?? millis(timestamp)
       } else if type == "custom_tool_call" || type == "function_call" {
         output(id, at: millis(created))
@@ -521,11 +529,15 @@ enum Codex {
         state.lastRecordTotal = totalUsage
         state.lastRecordLast = lastUsage
         let stem = CodexTimingHint.stem(payload["response_id"])
-        if let stem, let start = state.lastBoundaryMs,
-          let generated = state.pendingOutputs?.removeValue(forKey: stem),
-          let timing = CodexTimingHint.timing(start: start, first: generated, end: end) {
-          duration = timing.duration
-          first = timing.first
+        let unkeyed = state.pendingUnkeyedOutputMs
+        state.pendingUnkeyedOutputMs = nil
+        if let start = state.lastBoundaryMs {
+          let keyed = stem.flatMap { state.pendingOutputs?.removeValue(forKey: $0) }
+          let generated = keyed ?? (unkeyed.flatMap { $0 >= start ? $0 : nil })
+          if let generated, let timing = CodexTimingHint.timing(start: start, first: generated, end: end) {
+            duration = timing.duration
+            first = timing.first
+          }
         }
         timingHints.append(CodexTimingHint(eventID: id, stem: stem, completedMs: end))
       }
@@ -596,6 +608,7 @@ enum Codex {
     private mutating func resetSession() {
       state.lastBoundaryMs = nil
       state.pendingOutputs = nil
+      state.pendingUnkeyedOutputMs = nil
       state.clearRecord()
       state.session = nil
       state.model = nil
